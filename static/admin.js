@@ -462,78 +462,38 @@ export async function admin(root, limited = false) {
               (write && item.votable) || canDecide
                 ? `
             <div class="adm-block adm-actions-box">
-              <div class="adm-block-head">
-                <h4>Шаблоны причин</h4>
-                <button type="button" class="adm-link-btn" id="adm-clear-reason">Очистить</button>
-              </div>
-              ${
-                rejTpls.length
-                  ? '<div class="adm-tpl-group"><small>Отклонение / доработка:</small><div class="adm-tpl-chips">' +
-                    rejTpls
-                      .map(
-                        (t) =>
-                          `<button type="button" class="adm-tpl-chip" title="${e(t)}" data-tpl="${e(t)}">${e(t.length > 62 ? t.slice(0, 62) + "…" : t)}</button>`,
-                      )
-                      .join("") +
-                    "</div></div>"
-                  : ""
-              }
-              ${
-                appTpls.length
-                  ? '<div class="adm-tpl-group"><small>Одобрение / голос «За»:</small><div class="adm-tpl-chips">' +
-                    appTpls
-                      .map(
-                        (t) =>
-                          `<button type="button" class="adm-tpl-chip ok" title="${e(t)}" data-tpl="${e(t)}">${e(t.length > 62 ? t.slice(0, 62) + "…" : t)}</button>`,
-                      )
-                      .join("") +
-                    "</div></div>"
-                  : ""
-              }
-
+              <h4>Действия модерации</h4>
               ${
                 write && item.votable
-                  ? `<form class="adm-modal-form" data-maction="vote">
-                      <label>Комментарий к голосу<textarea name="reason" rows="2" maxlength="500" placeholder="Выберите шаблон выше или напишите причину" required></textarea></label>
+                  ? `<div class="adm-action-group">
+                      <small>Голосование</small>
                       <div class="adm-btn-row">
-                        <button type="submit" value="yes" class="adm-btn-ok">${ic(ThumbUp, 15)}Голосовать «За»</button>
-                        <button type="submit" value="no" class="adm-btn-bad">${ic(ThumbDown, 15)}Голосовать «Против»</button>
+                        <button type="button" class="adm-btn-ok" data-pick="vote:yes">${ic(ThumbUp, 15)}За</button>
+                        <button type="button" class="adm-btn-bad" data-pick="vote:no">${ic(ThumbDown, 15)}Против</button>
                       </div>
-                    </form>`
+                    </div>`
                   : ""
               }
-
               ${
                 canDecide
-                  ? `
-                  <div class="adm-decision-box">
-                    ${
-                      ["approved", "scheduled"].includes(item.status)
-                        ? `<form class="adm-modal-form" data-maction="decision">
-                            <div class="adm-btn-row">
-                              <button type="submit" value="publish" class="adm-btn-primary">${ic(SendPlane, 15)}Опубликовать в канале</button>
-                            </div>
-                          </form>` +
-                          (item.type === "new"
-                            ? `<form class="adm-modal-form" data-maction="decision">
-                                <label>Запланировать публикацию (местное время)<input type="datetime-local" name="run_at" required></label>
-                                <button type="submit" value="schedule">${ic(Calendar, 15)}Запланировать</button>
-                              </form>`
-                            : "")
-                        : `<form class="adm-modal-form" data-maction="decision">
-                            <button type="submit" value="approve" class="adm-btn-primary">${ic(Check, 15)}Одобрить без публикации</button>
-                          </form>`
-                    }
-                    <form class="adm-modal-form" data-maction="decision">
-                      <label>Причина доработки / отклонения<textarea name="reason" rows="3" maxlength="500" placeholder="Выберите шаблон выше или введите причину" required></textarea></label>
+                  ? `<div class="adm-action-group">
+                      <small>Решение</small>
                       <div class="adm-btn-row">
-                        <button type="submit" value="rework" class="adm-btn-warn">${ic(Edit, 15)}На доработку</button>
-                        <button type="submit" value="reject" class="adm-btn-bad">${ic(CloseCircle, 15)}${item.appeal ? "Отклонить апелляцию и заблокировать" : "Отклонить заявку"}</button>
+                        ${
+                          ["approved", "scheduled"].includes(item.status)
+                            ? `<button type="button" class="adm-btn-primary" data-instant="publish">${ic(SendPlane, 15)}Опубликовать</button>` +
+                              (item.type === "new"
+                                ? `<button type="button" data-pick="decision:schedule">${ic(Calendar, 15)}Запланировать</button>`
+                                : "")
+                            : `<button type="button" class="adm-btn-primary" data-instant="approve">${ic(Check, 15)}Одобрить</button>`
+                        }
+                        <button type="button" class="adm-btn-warn" data-pick="decision:rework">${ic(Edit, 15)}На доработку</button>
+                        <button type="button" class="adm-btn-bad" data-pick="decision:reject">${ic(CloseCircle, 15)}${item.appeal ? "Отклонить и бан" : "Отклонить"}</button>
                       </div>
-                    </form>
-                  </div>`
+                    </div>`
                   : ""
               }
+              <div class="adm-quote-host" id="adm-quote-host" hidden></div>
             </div>`
                 : '<div class="adm-block"><small>Действия недоступны для текущего статуса заявки.</small></div>'
             }
@@ -555,53 +515,177 @@ export async function admin(root, limited = false) {
         } catch {}
       };
     });
-    const clearBtn = modalHost.querySelector("#adm-clear-reason");
-    if (clearBtn) {
-      clearBtn.onclick = () => {
-        modalHost.querySelectorAll('textarea[name="reason"]').forEach((f) => {
-          f.value = "";
-        });
-      };
-    }
-    modalHost.querySelectorAll("[data-tpl]").forEach((chip) => {
-      chip.onclick = () => {
-        const text = chip.dataset.tpl;
-        const fields = modalHost.querySelectorAll('textarea[name="reason"]');
-        fields.forEach((f) => {
-          f.value = f.value ? f.value + "\n" + text : text;
-        });
-        chip.classList.add("picked");
-        fields[fields.length - 1]?.focus();
-      };
-    });
-    modalHost.querySelectorAll("form[data-maction]").forEach((f) => {
-      f.onsubmit = async (ev) => {
+
+    const quoteHost = modalHost.querySelector("#adm-quote-host");
+    let activePick = "";
+
+    const pickConfigs = {
+      "vote:yes": {
+        tone: "ok",
+        title: "Голос «За»",
+        action: "vote",
+        value: "yes",
+        btnLabel: "Подтвердить голос «За»",
+        btnClass: "adm-btn-ok",
+        btnIcon: ThumbUp,
+        tpls: appTpls,
+        mode: "reason",
+      },
+      "vote:no": {
+        tone: "bad",
+        title: "Голос «Против»",
+        action: "vote",
+        value: "no",
+        btnLabel: "Подтвердить голос «Против»",
+        btnClass: "adm-btn-bad",
+        btnIcon: ThumbDown,
+        tpls: rejTpls,
+        mode: "reason",
+      },
+      "decision:rework": {
+        tone: "warn",
+        title: "Отправить на доработку",
+        action: "decision",
+        value: "rework",
+        btnLabel: "Отправить на доработку",
+        btnClass: "adm-btn-warn",
+        btnIcon: Edit,
+        tpls: rejTpls,
+        mode: "reason",
+      },
+      "decision:reject": {
+        tone: "bad",
+        title: item.appeal ? "Отклонить апелляцию и заблокировать" : "Отклонить заявку",
+        action: "decision",
+        value: "reject",
+        btnLabel: item.appeal ? "Отклонить и заблокировать" : "Отклонить заявку",
+        btnClass: "adm-btn-bad",
+        btnIcon: CloseCircle,
+        tpls: rejTpls,
+        mode: "reason",
+      },
+      "decision:schedule": {
+        tone: "accent",
+        title: "Запланировать публикацию",
+        action: "decision",
+        value: "schedule",
+        btnLabel: "Запланировать",
+        btnClass: "adm-btn-primary",
+        btnIcon: Calendar,
+        tpls: [],
+        mode: "schedule",
+      },
+    };
+
+    function renderQuoteComposer(key) {
+      if (!quoteHost) return;
+      if (!key || activePick === key) {
+        activePick = "";
+        quoteHost.hidden = true;
+        quoteHost.replaceChildren();
+        modalHost
+          .querySelectorAll("[data-pick]")
+          .forEach((b) => b.setAttribute("aria-pressed", "false"));
+        return;
+      }
+      const cfg = pickConfigs[key];
+      if (!cfg) return;
+      activePick = key;
+      modalHost
+        .querySelectorAll("[data-pick]")
+        .forEach((b) =>
+          b.setAttribute("aria-pressed", String(b.dataset.pick === key)),
+        );
+      quoteHost.hidden = false;
+      quoteHost.innerHTML = `
+        <div class="adm-quote-card ${cfg.tone}">
+          <div class="adm-block-head">
+            <strong>${e(cfg.title)}</strong>
+            <button type="button" class="adm-link-btn" id="adm-quote-close">Свернуть</button>
+          </div>
+          ${
+            cfg.mode === "reason" && cfg.tpls.length
+              ? `<div class="adm-tpl-chips">${cfg.tpls
+                  .map(
+                    (t) =>
+                      `<button type="button" class="adm-tpl-chip ${cfg.tone === "ok" ? "ok" : ""}" title="${e(t)}" data-tpl="${e(t)}">${e(t.length > 60 ? t.slice(0, 60) + "…" : t)}</button>`,
+                  )
+                  .join("")}</div>`
+              : ""
+          }
+          <form class="adm-modal-form" data-maction="${cfg.action}">
+            ${
+              cfg.mode === "schedule"
+                ? `<label>Местное время публикации<input type="datetime-local" name="run_at" required></label>`
+                : `<textarea name="reason" rows="2" maxlength="500" placeholder="Выберите шаблон выше или напишите причину…" required></textarea>`
+            }
+            <div class="adm-btn-row">
+              <button type="submit" value="${cfg.value}" class="${cfg.btnClass}">${ic(cfg.btnIcon, 15)}${e(cfg.btnLabel)}</button>
+            </div>
+          </form>
+        </div>
+      `;
+      quoteHost.querySelector("#adm-quote-close").onclick = () =>
+        renderQuoteComposer("");
+      quoteHost.querySelectorAll("[data-tpl]").forEach((chip) => {
+        chip.onclick = () => {
+          const text = chip.dataset.tpl;
+          const field = quoteHost.querySelector('textarea[name="reason"]');
+          if (field) {
+            field.value = field.value ? field.value + "\n" + text : text;
+            field.focus();
+          }
+          chip.classList.add("picked");
+        };
+      });
+      const formEl = quoteHost.querySelector("form");
+      formEl.onsubmit = async (ev) => {
         ev.preventDefault();
-        const action = f.dataset.maction;
-        const payload = Object.fromEntries(new FormData(f));
+        const payload = Object.fromEntries(new FormData(formEl));
         Object.assign(payload, { id: item.id, rev: item.rev });
-        if (action === "vote") payload.vote = ev.submitter?.value;
-        if (action === "decision") {
-          payload.decision = payload.confirm = ev.submitter?.value;
+        if (cfg.action === "vote") payload.vote = cfg.value;
+        if (cfg.action === "decision") {
+          payload.decision = payload.confirm = cfg.value;
           if (payload.run_at)
             payload.run_at = new Date(payload.run_at).toISOString();
         }
-        if (
-          !confirm(
-            (ev.submitter?.textContent || "Подтвердить") + " · " + item.id + "?",
-          )
-        )
-          return;
-        const btns = f.querySelectorAll("button");
+        if (!confirm(cfg.btnLabel + " · " + item.id + "?")) return;
+        const btns = formEl.querySelectorAll("button");
         btns.forEach((b) => (b.disabled = true));
         try {
-          const res = await api("/api/admin/" + action, payload);
+          const res = await api("/api/admin/" + cfg.action, payload);
           toast(res.message);
           closeModal();
           await reload();
         } catch (err) {
           toast(err.message);
           btns.forEach((b) => (b.disabled = false));
+        }
+      };
+      quoteHost.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    modalHost.querySelectorAll("[data-pick]").forEach((b) => {
+      b.onclick = () => renderQuoteComposer(b.dataset.pick);
+    });
+    modalHost.querySelectorAll("[data-instant]").forEach((b) => {
+      b.onclick = async () => {
+        const val = b.dataset.instant;
+        if (!confirm(b.textContent.trim() + " · " + item.id + "?")) return;
+        b.disabled = true;
+        try {
+          const res = await api("/api/admin/decision", {
+            id: item.id,
+            rev: item.rev,
+            decision: val,
+            confirm: val,
+          });
+          toast(res.message);
+          closeModal();
+          await reload();
+        } catch (err) {
+          toast(err.message);
+          b.disabled = false;
         }
       };
     });
