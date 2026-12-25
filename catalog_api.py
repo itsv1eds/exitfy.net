@@ -117,6 +117,30 @@ def _release_dates(data, post):
     return published, updated
 
 
+def _updates_list(data):
+    raw = data.get("updates")
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for entry in raw:
+        obj = _obj(entry)
+        ver = _text(obj.get("version"))
+        stamp = _timestamp(obj.get("date"))
+        raw_log = _text(obj.get("changelog"))
+        changelog, changelog_nodes = post_text.parse(raw_log) if raw_log else ("", [])
+        if ver or changelog or stamp:
+            out.append(
+                {
+                    "version": ver,
+                    "date": stamp,
+                    "changelog": changelog,
+                    "changelog_nodes": changelog_nodes,
+                }
+            )
+    out.sort(key=lambda x: x["date"] or "", reverse=True)
+    return out
+
+
 def _item(data, kind, lang):
     slug = _text(data.get("slug"))
     if not slug or "/" in slug or data.get("status") != "published":
@@ -160,6 +184,7 @@ def _item(data, kind, lang):
         "views": _views(post.get("views")),
         "published_at": published,
         "updated_at": updated,
+        "updates": _updates_list(data) if kind == "plugin" else [],
         "categories": categories,
         "usage": usage,
         "usage_nodes": usage_nodes,
@@ -299,6 +324,7 @@ async def catalog(request):
     sort = query.get("sort", "updated" if feed == "updated" else "new")
     lang = normalize_language(query.get("lang"))
     category = query.get("category", "")
+    version_filter = query.get("version", "").strip().casefold()
     words = query.get("q", "").casefold().split()
     try:
         page = int(query.get("page", "1"))
@@ -346,6 +372,16 @@ async def catalog(request):
     facets = Counter(key for item in items for key in item["categories"])
     if category and category != "all":
         items = [i for i in items if category in i["categories"]]
+    if version_filter:
+        items = [
+            i
+            for i in items
+            if version_filter in (i.get("version") or "").casefold()
+            or any(
+                version_filter in (u.get("version") or "").casefold()
+                for u in (i.get("updates") or [])
+            )
+        ]
     if sort == "name":
         items.sort(key=lambda i: i["name"].casefold())
     elif sort == "popular":

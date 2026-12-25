@@ -48,8 +48,8 @@ nav a.active:after,
 .primary,
 .choice .plain,
 .au-panel button.au-primary,
-.ad-panel button[aria-pressed="true"],
-.ad-panel form button:first-of-type {
+.adm-panel button[aria-pressed="true"],
+.adm-panel form button:first-of-type {
   color: var(--button-ink);
   background: var(--button);
   border: 0;
@@ -477,7 +477,7 @@ dialog .close {
 dialog p,
 .au-panel,
 .au-panel p,
-.ad-panel,
+.adm-panel,
 .signature {
   color: var(--ink);
 }
@@ -525,25 +525,25 @@ dialog input[type="checkbox"]:checked:before {
 .au-panel article,
 .au-panel form,
 .au-panel details,
-.ad-panel article {
+.adm-panel article {
   border: none;
   border-radius: 16px;
 }
 .au-panel h1,
-.ad-panel h1 {
+.adm-panel h1 {
   font-size: 25px;
   letter-spacing: -0.02em;
 }
-.ad-panel .ad-tabs button {
+.adm-panel .adm-tabs button {
   border-radius: 22px;
   border: 0;
 }
 .au-panel input:not([type="checkbox"]),
 .au-panel textarea,
 .au-panel select,
-.ad-panel input,
-.ad-panel select,
-.ad-panel textarea,
+.adm-panel input,
+.adm-panel select,
+.adm-panel textarea,
 dialog select {
   background: var(--base);
   border-color: var(--border);
@@ -551,11 +551,11 @@ dialog select {
 }
 .au-panel small,
 .au-panel .au-meta,
-.ad-panel small {
+.adm-panel small {
   color: var(--muted);
 }
 .au-panel button:not(.au-primary),
-.ad-panel button:not([aria-pressed="true"]):not(form button:first-of-type) {
+.adm-panel button:not([aria-pressed="true"]):not(form button:first-of-type) {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
@@ -1350,6 +1350,84 @@ dialog.plugin-info .close:hover,
 }
 .info-body > * + .dates {
   margin-top: 16px;
+}
+.changelog-card {
+  margin-top: 16px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--base));
+  overflow: hidden;
+}
+.changelog-card summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  user-select: none;
+}
+.changelog-card summary::-webkit-details-marker {
+  display: none;
+}
+.cl-head,
+.cl-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.cl-head svg {
+  color: var(--accent);
+}
+.cl-ver {
+  font-size: 12px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.cl-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.cl-meta svg {
+  color: var(--muted);
+  transition: transform 0.2s ease;
+}
+.changelog-card[open] .cl-meta svg {
+  transform: rotate(180deg);
+}
+.cl-list {
+  display: grid;
+  gap: 12px;
+  padding: 2px 14px 14px;
+  border-top: 1px solid var(--border);
+}
+.cl-item {
+  padding-top: 10px;
+  display: grid;
+  gap: 5px;
+}
+.cl-item + .cl-item {
+  border-top: 1px solid color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.cl-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cl-text {
+  font-size: 14px;
+  line-height: 1.45;
 }
 .info-actions .primary {
   flex: 1;

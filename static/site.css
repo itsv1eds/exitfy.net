@@ -878,14 +878,14 @@ dialog select {
   border-radius: 10px;
 }
 .au-panel small,
-.ad-panel small {
+.adm-panel small {
   white-space: normal;
 }
 .au-panel textarea {
   min-height: 110px;
 }
 .au-panel small,
-.ad-panel small,
+.adm-panel small,
 .au-panel label {
   overflow-wrap: anywhere;
 }

@@ -750,6 +750,7 @@ async def openapi_json(request: web.Request) -> web.Response:
                         {"name": "sort", "in": "query", "schema": {"type": "string", "enum": ["new", "popular", "updated", "old", "name"], "default": "new"}},
                         {"name": "feed", "in": "query", "schema": {"type": "string", "enum": ["latest", "updated"]}},
                         {"name": "category", "in": "query", "schema": {"type": "string"}},
+                        {"name": "version", "in": "query", "schema": {"type": "string"}, "description": "Filter by current or historical version string"},
                         {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 200}},
                         {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1, "default": 1}},
                         {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 96, "default": 12}},
@@ -766,7 +767,7 @@ async def openapi_json(request: web.Request) -> web.Response:
                         {"name": "lang", "in": "query", "schema": {"type": "string", "enum": ["ru", "en", "ua", "zh"], "default": "ru"}},
                     ],
                     "responses": {
-                        "200": {"description": "Item details with formatted description and usage"},
+                        "200": {"description": "Item details with formatted description, usage, current version, and updates changelog history"},
                         "404": {"description": "Item not found"},
                     },
                 }
@@ -817,8 +818,8 @@ async def api_docs(request: web.Request) -> web.Response:
     <p>Read-only JSON API for the catalog. OpenAPI 3.1 schema: <a href="/api/openapi.json">/api/openapi.json</a> · <a href="/">Back to catalog</a></p>
     <section class="ep">
       <div class="row"><span class="m">GET</span><code>/api/catalog</code></div>
-      <p>List plugins or icon packs. Query params: <code>type</code> (plugin|icon), <code>lang</code> (ru|en|ua|zh), <code>sort</code> (new|popular|updated|old|name), <code>feed</code> (latest|updated), <code>category</code>, <code>q</code>, <code>page</code>, <code>limit</code> (1-96).</p>
-      <pre>curl "{origin}/api/catalog?type=plugin&amp;sort=popular&amp;lang=en&amp;limit=12"</pre>
+      <p>List plugins or icon packs. Query params: <code>type</code> (plugin|icon), <code>lang</code> (ru|en|ua|zh), <code>sort</code> (new|popular|updated|old|name), <code>feed</code> (latest|updated), <code>category</code>, <code>version</code>, <code>q</code>, <code>page</code>, <code>limit</code> (1-96). Each plugin includes <code>version</code> and <code>updates</code> history for version tracking.</p>
+      <pre>curl "{origin}/api/catalog?type=plugin&amp;sort=updated&amp;version=3.1&amp;lang=en&amp;limit=12"</pre>
     </section>
     <section class="ep">
       <div class="row"><span class="m">GET</span><code>/api/catalog/{{type}}/{{slug}}</code></div>
@@ -856,7 +857,7 @@ async def legal_page(request: web.Request) -> web.Response:
 
     <section class="ep">
       <h2>1. Disclaimer &amp; Affiliation</h2>
-      <p>exitfy.net (exteraGram Utilities) is an independent community catalog linked to <a href="https://t.me/exteraPluginsSup">@exteraPluginsSup</a> and <a href="https://t.me/exteraPluginsRobot">@exteraPluginsRobot</a>. It is not affiliated with, endorsed by, or officially connected to Telegram Messenger Inc. or the official exteraGram developers. All trademarks and brand names belong to their respective owners.</p>
+      <p>exitfy.net (exteraGram Utilities) is an independent community catalog linked to <a href="https://t.me/exteraPluginsSup">@exteraPluginsSup</a> and <a href="https://t.me/exteraPluginsRobot">@exteraPluginsRobot</a>. Owner: <a href="https://t.me/itsv2eds">@itsv2eds</a>. It is not affiliated with, endorsed by, or officially connected to Telegram Messenger Inc. or the official exteraGram developers. All trademarks and brand names belong to their respective owners.</p>
       <p>Plugins and icon packs are submitted by third-party authors. Every submission goes through catalog rules and moderation checks, but third-party code is installed and used at your own risk.</p>
     </section>
 
@@ -887,7 +888,7 @@ async def legal_page(request: web.Request) -> web.Response:
 
     <section class="ep">
       <h2>1. О проекте и отказ от ответственности</h2>
-      <p>exitfy.net (exteraGram Utilities) - независимый каталог сообщества для канала <a href="https://t.me/exteraPluginsSup">@exteraPluginsSup</a> и бота <a href="https://t.me/exteraPluginsRobot">@exteraPluginsRobot</a>. Проект не аффилирован с Telegram Messenger Inc. и официальными разработчиками exteraGram. Все товарные знаки принадлежат их правообладателям.</p>
+      <p>exitfy.net (exteraGram Utilities) - независимый каталог сообщества для канала <a href="https://t.me/exteraPluginsSup">@exteraPluginsSup</a> и бота <a href="https://t.me/exteraPluginsRobot">@exteraPluginsRobot</a>. Владелец: <a href="https://t.me/itsv2eds">@itsv2eds</a>. Проект не аффилирован с Telegram Messenger Inc. и официальными разработчиками exteraGram. Все товарные знаки принадлежат их правообладателям.</p>
       <p>Плагины и иконпаки публикуют сторонние авторы. Заявки проходят проверку по правилам каталога и модерацию, но установку стороннего кода пользователь выполняет на свой риск.</p>
     </section>
 

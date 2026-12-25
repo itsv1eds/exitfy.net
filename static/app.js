@@ -503,6 +503,28 @@ function renderDetailModal(p, source = null, feedIdx = -1, flipDir = 0) {
       "/" + p.type + "/" + encodeURIComponent(p.key || p.slug) + location.hash,
     );
   }
+  const updates = (p.updates || []).filter((u) => u.changelog || u.version);
+  const changelogHtml = updates.length
+    ? `<details class="changelog-card">
+        <summary>
+          <span class="cl-head">${icon(Update, 16)}<strong>${esc(tr("changelogTitle"))}</strong>${updates[0].version ? '<span class="cl-ver">v' + esc(shortVersion(updates[0].version)) + "</span>" : ""}</span>
+          <span class="cl-meta">${updates.length > 1 ? '<span class="cl-count">' + updates.length + "</span>" : ""}${icon(ChevronDown, 16)}</span>
+        </summary>
+        <div class="cl-list">
+          ${updates
+            .map(
+              (u) => `<div class="cl-item">
+                <div class="cl-item-head">
+                  ${u.version ? '<span class="cl-ver">v' + esc(shortVersion(u.version)) + "</span>" : ""}
+                  ${u.date ? dateLabel(u.date, true) : ""}
+                </div>
+                ${u.changelog ? '<div class="post-text cl-text">' + rich(u.changelog_nodes, u.changelog, true) + "</div>" : ""}
+              </div>`,
+            )
+            .join("")}
+        </div>
+      </details>`
+    : "";
   modal(
     `
     <div class="info-art c${shade(p)} ${pack ? "pack-art" : "gift-art"}">
@@ -518,6 +540,7 @@ function renderDetailModal(p, source = null, feedIdx = -1, flipDir = 0) {
       ${p.empty_pack ? "<p>" + esc(tr("transparentIcons")) + "</p>" : ""}
       ${p.description ? '<div class="post-text">' + rich(p.description_nodes, p.description, true) + "</div>" : ""}
       ${p.usage ? "<h3>" + esc(tr("howToUse")) + '</h3><div class="post-text">' + rich(p.usage_nodes, p.usage, true) + "</div>" : ""}
+      ${changelogHtml}
       <div class="dates">${info.map(([label, value]) => "<span>" + esc(label) + "<b>" + value + "</b></span>").join("")}</div>
     </div>
     <div class="info-actions">
@@ -986,6 +1009,8 @@ function syncStaticTexts() {
   if (guide) guide.textContent = tr("rulesTitle");
   const legal = $("#legal-link");
   if (legal) legal.textContent = tr("legalFooter");
+  const owner = $("#owner-link");
+  if (owner) owner.innerHTML = esc(tr("ownerFooter")) + icon(External, 15);
   const notice = $('footer a[href="/static/NOTICE.txt"]');
   if (notice) notice.textContent = tr("licenses");
   const botLink = $("footer .bot-link");

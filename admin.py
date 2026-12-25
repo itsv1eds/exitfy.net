@@ -675,8 +675,28 @@ async def toggle_maintenance(request):
     )
 
 
+async def templates(request):
+    uid = require_admin(request, allow_moderator=True)
+    from bot.services.reason_templates import (
+        load_reason_templates,
+        visible_reason_templates,
+    )
+    from core.storage import load_config
+
+    cfg = load_config()
+    result = {}
+    for kind in ("reject", "approve", "update_reject", "update_approve"):
+        try:
+            vals = load_reason_templates(cfg, kind, "ru")
+            result[kind] = visible_reason_templates(vals, kind, uid)
+        except Exception:
+            result[kind] = []
+    return web.json_response(result, headers={"Cache-Control": "private, no-store"})
+
+
 def setup(app):
     app.router.add_get("/api/admin/overview", overview)
+    app.router.add_get("/api/admin/templates", templates)
     app.router.add_get("/api/admin/blocklist", blocklist)
     app.router.add_post("/api/admin/blocklist", blocklist)
     app.router.add_post("/api/admin/backup", trigger_backup)
