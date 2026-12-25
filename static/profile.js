@@ -117,7 +117,7 @@ export async function profilePage(root, user, initialProfile, onProfileChange) {
                 <span class="pr-role ${user.admin ? "admin" : ""}">${ic(roleIcon, 13)}${esc(roleLabel)}</span>
               </div>
               <div class="pr-sub-row">
-                <small>${prof.username ? "@" + esc(prof.username) + " · " : ""}ID ${esc(user.user)}</small>
+                <small>${prof.username ? `<a class="tg-user-link" href="https://t.me/${encodeURIComponent(prof.username)}" target="_blank" rel="noopener">@${esc(prof.username)}</a> · ` : ""}<a class="tg-user-link" href="tg://user?id=${esc(user.user)}">ID ${esc(user.user)}</a></small>
                 <button type="button" class="pr-copy-id" id="pr-copy-id" aria-label="Скопировать ID" title="Скопировать Telegram ID">${ic(FileCopy, 14)}</button>
               </div>
             </div>

@@ -437,6 +437,7 @@ async def integrated():
         import covers
 
         await asyncio.sleep(5)
+        tick = 0
         while True:
             try:
                 saved = await covers.sync_live_covers(bot, limit=40)
@@ -446,6 +447,15 @@ async def integrated():
                 raise
             except Exception as exc:
                 print("Cover sync failed:", type(exc).__name__, exc)
+            if tick % 6 == 0:
+                try:
+                    await iconpacks.run()
+                    catalog_api.invalidate_cache()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    print("Iconpacks sync failed:", type(exc).__name__, exc)
+            tick += 1
             await asyncio.sleep(300)
 
     async def start(bot):

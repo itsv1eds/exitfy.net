@@ -463,26 +463,38 @@ async def catalog(request):
                         return 2
             return -1
 
-        scored = []
-        for idx, it in enumerate(items):
-            title_hay = f"{it['name']} {it['slug']}".casefold()
-            full_hay = " ".join(
-                it[k] for k in ("name", "author", "slug", "description", "usage")
-            ).casefold()
-            tokens = re.findall(r"[a-zа-яё0-9]+", full_hay)
-            total_score = 0
-            ok = True
-            for w in words:
-                s = _word_score(w, title_hay, full_hay, tokens)
-                if s < 0:
-                    ok = False
-                    break
-                total_score += s
-            if ok:
-                scored.append((total_score, idx, it))
+        def _search_filter(seq):
+            out = []
+            for idx, it in enumerate(seq):
+                title_hay = f"{it['name']} {it['slug']}".casefold()
+                full_hay = " ".join(
+                    it[k] for k in ("name", "author", "slug", "description", "usage")
+                ).casefold()
+                tokens = re.findall(r"[a-zа-яё0-9]+", full_hay)
+                total_score = 0
+                ok = True
+                for w in words:
+                    s = _word_score(w, title_hay, full_hay, tokens)
+                    if s < 0:
+                        ok = False
+                        break
+                    total_score += s
+                if ok:
+                    out.append((total_score, idx, it))
+            return out
+
+        scored = _search_filter(items)
         if sort == "new":
             scored.sort(key=lambda x: (x[0], x[1]))
         items = [x[2] for x in scored]
+        other_kind = "icon" if kind == "plugin" else "plugin"
+        other_items, _ = await asyncio.to_thread(
+            request.app.get(READER, _read_catalog), other_kind, lang
+        )
+        counts = {
+            kind: len(items),
+            other_kind: len(_search_filter(other_items)),
+        }
     facets = Counter(key for item in items for key in item["categories"])
     if category and category != "all":
         items = [i for i in items if category in i["categories"]]

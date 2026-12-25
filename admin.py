@@ -71,6 +71,9 @@ def project(section, key, item, actor):
         or plugin.get("slug")
         or str(key)
     )
+    cover = catalog_api.cover_for(slug)
+    if not cover and payload.get("plugin"):
+        cover = "/api/admin/req-cover/" + str(key)
     return (
         base
         | pick(item, "type", "status", "submitted_at")
@@ -86,7 +89,7 @@ def project(section, key, item, actor):
         )
         | pick(plugin, "name", "version", "description", "sha256")
         | {
-            "cover": catalog_api.cover_for(slug),
+            "cover": cover,
             "examples": examples,
             "votes": [
                 pick(v, "vote", "reason") | {"mine": str(actor) == k}
@@ -798,7 +801,100 @@ async def templates(request):
     return web.json_response(result, headers={"Cache-Control": "private, no-store"})
 
 
-_media_cache = {}
+_req_cover_miss = set()
+
+
+async def req_cover(request):
+    require_admin(request, allow_moderator=True)
+    req_id = request.match_info["req_id"]
+    if req_id in _req_cover_miss:
+        raise web.HTTPNotFound()
+    digest = hashlib.sha256(req_id.encode()).hexdigest()
+    dest = common.DATA / "covers"
+    dest.mkdir(parents=True, exist_ok=True)
+    cached = dest / f"req_{digest}.webp"
+    if cached.is_file():
+        return web.FileResponse(
+            cached, headers={"Cache-Control": "private, max-age=3600"}
+        )
+    with closing(db("admin")) as conn:
+        row = conn.execute(
+            "SELECT payload FROM requests_items WHERE request_id=?", (req_id,)
+        ).fetchone()
+    if not row:
+        _req_cover_miss.add(req_id)
+        raise web.HTTPNotFound()
+    entry = json.loads(row[0])
+    payload = entry.get("payload") or {}
+    plugin = payload.get("plugin") or {}
+    file_path = plugin.get("file_path")
+    file_id = plugin.get("file_id")
+    ext = "." + str(plugin.get("file_extension") or plugin.get("ext") or "plugin").lstrip(".").lower()
+    if ext not in (".plugin", ".elyx", ".eaf"):
+        fname = str(plugin.get("file_name") or "")
+        ext = "." + fname.rsplit(".", 1)[-1].lower() if "." in fname else ".plugin"
+    if ext not in (".plugin", ".elyx", ".eaf"):
+        _req_cover_miss.add(req_id)
+        raise web.HTTPNotFound()
+
+    raw_plugin = None
+    if file_path and os.path.isfile(file_path):
+        try:
+            with open(file_path, "rb") as fh:
+                raw_plugin = fh.read(25 * 1024 * 1024)
+        except OSError:
+            raw_plugin = None
+    if raw_plugin is None and file_id:
+        bot = bot_instance()
+        if bot:
+            try:
+                tg_file = await bot.get_file(file_id)
+                if tg_file and tg_file.file_path and (not tg_file.file_size or tg_file.file_size <= 25 * 1024 * 1024):
+                    buf = await bot.download_file(tg_file.file_path)
+                    raw_plugin = buf.read() if hasattr(buf, "read") else bytes(buf)
+            except Exception:
+                raw_plugin = None
+    if not raw_plugin:
+        _req_cover_miss.add(req_id)
+        raise web.HTTPNotFound()
+
+    import covers
+    from plugin_metadata import document_metadata, icon_ref
+
+    ref = icon_ref(document_metadata(raw_plugin, ext).get("__icon__"))
+    if not ref:
+        _req_cover_miss.add(req_id)
+        raise web.HTTPNotFound()
+    bot = bot_instance()
+    if not bot:
+        raise web.HTTPNotFound()
+    try:
+        pack, number = ref
+        stickers = (await bot.get_sticker_set(name=pack)).stickers
+        sticker = stickers[number]
+        sfile = (
+            sticker.thumbnail
+            if sticker.is_animated or sticker.is_video
+            else sticker
+        )
+        if not sfile:
+            raise web.HTTPNotFound()
+        sbuf = await bot.download(sfile)
+        raw_img = sbuf.getvalue() if hasattr(sbuf, "getvalue") else sbuf.read()
+        covers.save_image(raw_img, digest, dest)
+        src = dest / f"{digest}.webp"
+        if src.is_file():
+            src.replace(cached)
+    except web.HTTPException:
+        raise
+    except Exception:
+        _req_cover_miss.add(req_id)
+        raise web.HTTPNotFound() from None
+    if not cached.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(
+        cached, headers={"Cache-Control": "private, max-age=3600"}
+    )
 
 
 async def example_media(request):
@@ -808,14 +904,15 @@ async def example_media(request):
     if not idx_raw.isdecimal():
         raise web.HTTPBadRequest()
     idx = int(idx_raw)
-    cache_key = (req_id, idx)
-    if cache_key in _media_cache:
-        ctype, raw = _media_cache[cache_key]
-        return web.Response(
-            body=raw,
-            content_type=ctype,
-            headers={"Cache-Control": "private, max-age=1800"},
-        )
+    cache_dir = common.DATA / "tmp_media"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    key_hash = hashlib.sha256(f"{req_id}:{idx}".encode()).hexdigest()[:24]
+    for ext_try in ("mp4", "jpg", "png", "webp"):
+        existing = cache_dir / f"{key_hash}.{ext_try}"
+        if existing.is_file():
+            return web.FileResponse(
+                existing, headers={"Cache-Control": "private, max-age=1800"}
+            )
     with closing(db("admin")) as conn:
         row = conn.execute(
             "SELECT payload FROM requests_items WHERE request_id=?", (req_id,)
@@ -845,27 +942,22 @@ async def example_media(request):
         raise web.HTTPNotFound() from None
     ext = (tg_file.file_path.rsplit(".", 1)[-1] if "." in tg_file.file_path else "").lower()
     if kind == "video" or ext == "mp4":
-        ctype = "video/mp4"
-    elif ext == "png":
-        ctype = "image/png"
-    elif ext == "webp":
-        ctype = "image/webp"
-    else:
-        ctype = "image/jpeg"
-    if len(raw) <= 8 * 1024 * 1024:
-        _media_cache[cache_key] = (ctype, raw)
-        if len(_media_cache) > 32:
-            _media_cache.pop(next(iter(_media_cache)))
-    return web.Response(
-        body=raw,
-        content_type=ctype,
-        headers={"Cache-Control": "private, max-age=1800"},
+        ext = "mp4"
+    elif ext not in ("jpg", "jpeg", "png", "webp"):
+        ext = "jpg"
+    if ext == "jpeg":
+        ext = "jpg"
+    out_path = cache_dir / f"{key_hash}.{ext}"
+    out_path.write_bytes(raw)
+    return web.FileResponse(
+        out_path, headers={"Cache-Control": "private, max-age=1800"}
     )
 
 
 def setup(app):
     app.router.add_get("/api/admin/overview", overview)
     app.router.add_get("/api/admin/templates", templates)
+    app.router.add_get("/api/admin/req-cover/{req_id}", req_cover)
     app.router.add_get("/api/admin/media/{req_id}/{idx}", example_media)
     app.router.add_get("/api/admin/blocklist", blocklist)
     app.router.add_post("/api/admin/blocklist", blocklist)

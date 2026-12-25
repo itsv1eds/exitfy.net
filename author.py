@@ -45,11 +45,24 @@ def rules():
     items = json.loads(row[0]) if row else default_rules()
     return [
         dict(
+            id=str(r.get("id") or i),
             title=plain(rule_text(r, "btn", "ru")),
             body=plain(rule_text(r, "body", "ru")),
         )
-        for r in items
+        for i, r in enumerate(items)
     ]
+
+
+def _live_user(uid):
+    try:
+        from core.user_store import get_user
+
+        u = get_user(uid)
+        if isinstance(u, dict) and u:
+            return u
+    except Exception:
+        pass
+    return user_info(uid)
 
 
 def own_plugins(uid, username):
@@ -152,12 +165,13 @@ def own_requests(uid):
 async def overview(request):
     uid = require_user(request)
     items = rules()
+    u = _live_user(uid)
     return web.json_response(
         dict(
             requests=list(own_requests(uid)),
             plugins=list(own_plugins(uid, request.get(USERNAME))),
             rules=items,
-            accepted=bool(user_info(uid).get("rules_read_at") or not items),
+            accepted=bool(u.get("rules_read_at") or not items),
             categories={k: t(f"category_{k}_label_btn") for k in CATEGORY_KEYS},
         )
     )
@@ -166,14 +180,36 @@ async def overview(request):
 async def gate(request):
     uid = require_user(request)
     items = rules()
-    if not items or user_info(uid).get("rules_read_at"):
+    u = _live_user(uid)
+    if not items or u.get("rules_read_at"):
         return web.json_response({"accepted": True})
+    rule_ids = [r["id"] for r in items]
+    read_ids = [
+        str(x) for x in (u.get("rules_read_ids") or []) if str(x) in rule_ids
+    ]
+    next_unread = next(
+        (i for i, rid in enumerate(rule_ids) if rid not in read_ids), len(items)
+    )
+    if next_unread >= len(items):
+        try:
+            from core.user_store import flush_user_store, update_user
+
+            update_user(
+                uid,
+                rules_read_at=datetime.now(timezone.utc).isoformat(),
+                rules_read_ids=rule_ids,
+            )
+            await flush_user_store()
+        except Exception:
+            pass
+        return web.json_response({"accepted": True})
+
     gates = request.app[GATES]
     now = time.monotonic()
     key = json.dumps(items, ensure_ascii=False)
-    saved, index, start = gates.get(uid, (None, 0, now))
-    if saved != key or now - start > 7200:
-        index, start = 0, now
+    saved, index, start = gates.get(uid, (None, next_unread, now))
+    if saved != key or now - start > 7200 or index < next_unread:
+        index, start = next_unread, now
     if request.match_info["action"] == "next":
         live()
         body = await request.json()
@@ -185,14 +221,27 @@ async def gate(request):
             raise web.HTTPConflict(text="Откройте текущий раздел правил заново.")
         if now - start < RULE_READ_SECONDS:
             raise web.HTTPConflict(text="Дождитесь окончания таймера.")
-        if index + 1 == len(items):
-            from core.user_store import flush_user_store, update_user
+        from core.user_store import flush_user_store, update_user
 
-            update_user(uid, rules_read_at=datetime.now(timezone.utc).isoformat())
+        cur_id = rule_ids[index]
+        if cur_id not in read_ids:
+            read_ids.append(cur_id)
+        next_idx = next(
+            (i for i, rid in enumerate(rule_ids) if rid not in read_ids),
+            len(items),
+        )
+        if next_idx >= len(items):
+            update_user(
+                uid,
+                rules_read_at=datetime.now(timezone.utc).isoformat(),
+                rules_read_ids=read_ids,
+            )
             gates.pop(uid, None)
             await flush_user_store()
             return web.json_response({"accepted": True})
-        index, start = index + 1, now
+        update_user(uid, rules_read_ids=read_ids)
+        await flush_user_store()
+        index, start = next_idx, now
     gates[uid] = key, index, start
     return web.json_response(
         dict(
@@ -568,7 +617,7 @@ async def submit(request):
     uid = require_user(request)
     live()
     kind = request.match_info["kind"]
-    if kind == "new" and not user_info(uid).get("rules_read_at") and rules():
+    if kind == "new" and not _live_user(uid).get("rules_read_at") and rules():
         raise web.HTTPForbidden(text="Сначала прочитайте правила.")
     from bot.routers.user_flow import notify_admins_request
     from core.storage import flush_documents

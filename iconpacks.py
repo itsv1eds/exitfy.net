@@ -22,7 +22,8 @@ from PIL import Image
 from common import DATA, ROOT
 
 CHANNEL = "exteraIcons"
-PACKS = ROOT / ".icon-cache" / "packs"
+PACKS = DATA / "packs"
+LEGACY_PACKS = ROOT / ".icon-cache" / "packs"
 MANIFEST = PACKS / "manifest.json"
 MAX_PACK = 16 * 1024**2
 MAX_ICON = 1024**2
@@ -56,10 +57,12 @@ def _load(path, stamp):
 
 
 def _index():
-    try:
-        return _load(MANIFEST, MANIFEST.stat().st_mtime_ns)
-    except (OSError, KeyError, TypeError, ValueError):
-        return {}
+    for path in (MANIFEST, LEGACY_PACKS / "manifest.json"):
+        try:
+            return _load(path, path.stat().st_mtime_ns)
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    return {}
 
 
 def publications():
@@ -80,17 +83,22 @@ def enrich(item):
         item["empty_pack"] = True
     for key in ("cover", "cover_alt"):
         digest = row.get(key)
-        if digest and DIGEST.fullmatch(digest) and (PACKS / f"{digest}.png").is_file():
+        if digest and DIGEST.fullmatch(digest) and (
+            (PACKS / f"{digest}.png").is_file()
+            or (LEGACY_PACKS / f"{digest}.png").is_file()
+        ):
             item[key] = f"/api/packs/{digest}.png"
 
 
 async def _preview(request):
-    path = PACKS / (request.match_info["digest"] + ".png")
-    if path.is_symlink() or not path.is_file():
-        raise web.HTTPNotFound()
-    return web.FileResponse(
-        path, headers={"Cache-Control": "public, max-age=31536000, immutable"}
-    )
+    name = request.match_info["digest"] + ".png"
+    for base in (PACKS, LEGACY_PACKS):
+        path = base / name
+        if not path.is_symlink() and path.is_file():
+            return web.FileResponse(
+                path, headers={"Cache-Control": "public, max-age=31536000, immutable"}
+            )
+    raise web.HTTPNotFound()
 
 
 def setup(app):

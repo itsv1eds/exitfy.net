@@ -163,6 +163,28 @@
 body {
   background: var(--base);
   color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+}
+.mascot,
+button,
+.top nav a,
+.slide .open,
+.card .open,
+.adm-req-card {
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.mascot:focus:not(:focus-visible) {
+  outline: none;
+}
+.tg-user-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 560;
+}
+.tg-user-link:hover {
+  text-decoration: underline;
 }
 .top {
   position: sticky;

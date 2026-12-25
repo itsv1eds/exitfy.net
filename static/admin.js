@@ -156,6 +156,21 @@ const date = (value) =>
     ? new Date(value).toLocaleString("ru-RU")
     : "";
 const note = (...xs) => "<small>" + xs.filter(Boolean).join(" · ") + "</small>";
+const tgUser = (username, uid) => {
+  const parts = [];
+  if (username) {
+    const clean = String(username).replace(/^@/, "");
+    parts.push(
+      `<a class="tg-user-link" href="https://t.me/${encodeURIComponent(clean)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">@${e(clean)}</a>`,
+    );
+  }
+  if (uid != null && String(uid).match(/^\d+$/)) {
+    parts.push(
+      `<a class="tg-user-link" href="tg://user?id=${e(uid)}" onclick="event.stopPropagation()">ID ${e(uid)}</a>`,
+    );
+  }
+  return parts.join(" · ");
+};
 const para = (x) => (x ? "<p>" + e(x) + "</p>" : "");
 const reasonInput =
   '<input name="reason" placeholder="Причина блокировки" aria-label="Причина" maxlength="500" required>';
@@ -168,12 +183,14 @@ function pluginThumb(item, size = "md", mutedBan = false) {
   const cover = item?.cover;
   const valid =
     typeof cover === "string" &&
-    /^\/static\/covers\/[0-9a-f]{64}\.webp$/.test(cover);
+    (/^\/static\/covers\/[0-9a-f]{64}\.webp$/.test(cover) ||
+      /^\/api\/admin\/req-cover\/[^/]+$/.test(cover));
   const glyph = mutedBan ? Prohibited : typeGlyph[item?.type] || Puzzle;
+  const fallbackSvg = ic(glyph, size === "lg" ? 24 : size === "sm" ? 17 : 20);
   return `<span class="adm-thumb ${size} ${valid ? "" : "fallback"} ${mutedBan ? "banned" : ""}" aria-hidden="true">${
     valid
-      ? `<img src="${cover}" alt="" loading="lazy" decoding="async">`
-      : ic(glyph, size === "lg" ? 24 : size === "sm" ? 17 : 20)
+      ? `<span class="adm-thumb-fb">${fallbackSvg}</span><img src="${esc(cover)}" alt="" loading="lazy" decoding="async" onload="this.classList.add('loaded')" onerror="this.parentElement.classList.add('fallback');this.remove()">`
+      : fallbackSvg
   }${mutedBan && valid ? `<span class="adm-ban-dot">${ic(Prohibited, 11)}</span>` : ""}</span>`;
 }
 
@@ -199,7 +216,7 @@ function queuePreviewCard(x, i) {
             </div>
           </div>
           <h3>${e(x.name || x.id)}${x.version ? ' <span class="adm-ver">v' + e(x.version) + "</span>" : ""}</h3>
-          ${note(x.username ? "@" + e(x.username) : "ID " + e(x.user_id), date(x.submitted_at))}
+          ${note(tgUser(x.username, x.user_id), date(x.submitted_at))}
         </div>
       </div>
       ${summary ? '<p class="adm-snippet">' + e(summary) + "</p>" : ""}
@@ -244,8 +261,8 @@ function card(section, x, i, data) {
     case "users":
       return (
         `<div class="adm-pills">${pill(x.banned ? "Заблокирован" : "Активен", x.banned ? "bad" : "ok", x.banned ? Prohibited : Check)}${pill(x.language || "ru", "muted")}</div>` +
-        heading(x.username ? "@" + x.username : x.first_name || x.id) +
-        note("ID " + e(x.id)) +
+        `<h3>${x.username ? tgUser(x.username, null) : e(x.first_name || x.id)}</h3>` +
+        note(tgUser(null, x.id)) +
         para(x.ban_reason) +
         (write
           ? form(
@@ -428,8 +445,8 @@ export async function admin(root, limited = false) {
                 </div>
                 <h2>${e(item.name || item.id)}${item.version ? ' <span class="adm-ver">v' + e(item.version) + "</span>" : ""}</h2>
                 <div class="adm-meta-row">
-                  ${note(item.username ? "@" + e(item.username) : "ID " + e(item.user_id), "Заявка " + e(item.id), date(item.submitted_at))}
-                  <button type="button" class="adm-icon-btn" data-copy="${e(item.id)}" aria-label="Скопировать ID заявки" title="Скопировать ID">${ic(FileCopy, 14)}</button>
+                  ${note(tgUser(item.username, item.user_id), date(item.submitted_at))}
+                  <button type="button" class="adm-icon-btn" data-copy="${e(item.id)}" aria-label="Скопировать ID заявки" title="Скопировать ID: ${e(item.id)}">${ic(FileCopy, 14)}</button>
                 </div>
               </div>
             </div>
@@ -478,7 +495,7 @@ export async function admin(root, limited = false) {
                 canDecide
                   ? `<div class="adm-action-group">
                       <small>Решение</small>
-                      <div class="adm-btn-row">
+                      <div class="adm-btn-row adm-decision-row">
                         ${
                           ["approved", "scheduled"].includes(item.status)
                             ? `<button type="button" class="adm-btn-primary" data-instant="publish">${ic(SendPlane, 15)}Опубликовать</button>` +

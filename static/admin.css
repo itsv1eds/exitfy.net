@@ -534,11 +534,23 @@
   width: 54px;
   height: 54px;
 }
+.adm-thumb-fb {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
 .adm-thumb img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
   border-radius: inherit;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.adm-thumb img.loaded {
+  opacity: 1;
 }
 .adm-thumb.fallback {
   background: var(--accent-soft);
@@ -1091,18 +1103,33 @@ body.adm-modal-open {
     border-radius: 22px 22px 0 0;
   }
   .adm-modal-head {
-    padding: 14px 16px 12px;
+    padding: 13px 16px 11px;
+  }
+  .adm-modal-head h2 {
+    font-size: 19px;
   }
   .adm-modal-body {
-    padding: 14px 16px max(20px, env(safe-area-inset-bottom));
-    gap: 12px;
+    padding: 12px 14px max(24px, env(safe-area-inset-bottom));
+    gap: 11px;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
   }
   .adm-shell textarea {
     min-height: 64px;
   }
   .adm-btn-row button {
     flex: 1 1 0;
-    min-height: 42px;
+    min-height: 44px;
+    white-space: nowrap;
+    padding: 10px 12px;
+  }
+  .adm-decision-row {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .adm-decision-row .adm-btn-primary {
+    grid-column: 1 / -1;
   }
 }
 @media (prefers-reduced-motion: reduce) {

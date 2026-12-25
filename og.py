@@ -452,22 +452,17 @@ async def _find_item(request: web.Request, kind: str, key: str, lang: str = "ru"
     return None, counts
 
 
-def _item_og_description(item: dict, lang: str = "ru") -> str:
-    parts = []
-    ver = _short_version(item.get("version") or "")
+def _item_og_title(item: dict) -> str:
+    name = item.get("name") or item.get("slug") or "Plugin"
     author = (item.get("author") or "").split("|")[0].strip()
-    if ver:
-        parts.append(f"v{ver}")
-    if author:
-        parts.append(author)
-    header = " · ".join(parts)
+    return f"{name} · {author}" if author else name
+
+
+def _item_og_description(item: dict, lang: str = "ru") -> str:
     body = " ".join((item.get("description") or "").split())
-    if header and body:
-        text = f"{header} — {body}"
-    else:
-        default = "Plugin for exteraGram" if lang == "en" else "Плагин для exteraGram"
-        text = body or header or default
-    return text[:200] + ("…" if len(text) > 200 else "")
+    if not body:
+        body = "Plugin for exteraGram" if lang == "en" else "Плагин для exteraGram"
+    return body[:200] + ("…" if len(body) > 200 else "")
 
 
 async def index_page(request: web.Request) -> web.Response:
@@ -530,7 +525,7 @@ async def item_page(request: web.Request) -> web.Response:
     lang_suffix = "?lang=en" if lang == "en" else ""
     body = _inject_meta(
         server.ORIGIN,
-        title=f"{item['name']} — exteraGram Utilities",
+        title=_item_og_title(item),
         description=_item_og_description(item, lang),
         url=f"{server.ORIGIN}/{kind}/{encoded}",
         image_url=f"{server.ORIGIN}/og/{kind}/{encoded}.png{lang_suffix}",
