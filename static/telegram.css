@@ -96,7 +96,7 @@
 :root[data-theme="light"] .search {
   background: var(--panel);
   border-color: var(--border-strong);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
 }
 :root[data-theme="light"] .search input {
   color: var(--ink);
@@ -116,7 +116,11 @@
 }
 :root[data-theme="light"] .feed:before {
   background: var(--panel-elevated);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
+}
+:root[data-theme="light"] .slide .open {
+  box-shadow: none;
+  border-color: color-mix(in srgb, var(--ink) 10%, transparent);
 }
 :root[data-theme="light"] .feed button {
   color: var(--muted);
@@ -147,8 +151,7 @@
 @media (max-width: 760px) {
   :root[data-theme="light"] .top {
     padding: 0;
-    background: var(--header-bg);
-    backdrop-filter: blur(16px);
+    background: var(--base);
     border-bottom: 1px solid var(--border);
   }
   :root[data-theme="light"] .top .actions {
@@ -1372,7 +1375,7 @@ dialog.plugin-info .close:hover,
     gap: 6px;
     padding: 0 13px;
   }
-  nav {
+  .top nav {
     position: fixed;
     inset: auto 0 0;
     isolation: isolate;
@@ -1408,7 +1411,7 @@ dialog.plugin-info .close:hover,
   .top nav a.active:after {
     display: none;
   }
-  nav svg {
+  .top nav svg {
     height: 23px;
     width: 23px;
   }

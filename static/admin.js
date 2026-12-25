@@ -338,7 +338,7 @@ export async function admin(root, limited = false) {
             <span class="adm-mode">…</span>
           </div>
         </div>
-        <nav class="adm-nav" aria-label="Разделы админки"></nav>
+        <div class="adm-nav" role="navigation" aria-label="Разделы админки"></div>
       </aside>
       <div class="adm-main">
         <div class="adm-body"></div>

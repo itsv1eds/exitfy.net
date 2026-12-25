@@ -384,6 +384,19 @@ async def avatar(req):
         raise web.HTTPNotFound() from None
 
 
+async def cover_file(req):
+    name = req.match_info["name"]
+    if not name or "/" in name or "\\" in name or not name.endswith(".webp"):
+        raise web.HTTPNotFound()
+    for base in (c.DATA / "covers", c.ROOT / "static" / "covers"):
+        path = base / name
+        if path.is_file():
+            return web.FileResponse(
+                path, headers={"Cache-Control": "public, max-age=604800"}
+            )
+    raise web.HTTPNotFound()
+
+
 def app():
     import admin
     import author
@@ -401,6 +414,7 @@ def app():
             web.post("/api/mini", mini),
             web.get("/auth/callback", callback),
             web.post("/api/logout", logout),
+            web.get("/static/covers/{name}", cover_file),
             web.static("/static", c.ROOT / "static"),
         ]
     )
@@ -417,8 +431,25 @@ async def integrated():
 
     old_start, old_stop = main.on_startup, main.on_shutdown
     runner = web.AppRunner(app(), access_log=None)
+    cover_task = None
+
+    async def _cover_loop(bot):
+        import covers
+
+        await asyncio.sleep(5)
+        while True:
+            try:
+                saved = await covers.sync_live_covers(bot, limit=40)
+                if saved:
+                    print(f"Synced {saved} new plugin covers")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print("Cover sync failed:", type(exc).__name__, exc)
+            await asyncio.sleep(300)
 
     async def start(bot):
+        nonlocal cover_task
         await old_start(bot)
         c.bot = bot
         try:
@@ -427,8 +458,11 @@ async def integrated():
             c.bot_username = None
         await runner.setup()
         await web.TCPSite(runner, HOST, PORT).start()
+        cover_task = asyncio.create_task(_cover_loop(bot))
 
     async def stop(bot):
+        if cover_task:
+            cover_task.cancel()
         await runner.cleanup()
         await old_stop(bot)
 

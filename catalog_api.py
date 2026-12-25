@@ -12,7 +12,7 @@ from aiohttp import web
 
 import iconpacks
 import post_text
-from common import ROOT, db, live, require_user
+from common import DATA, ROOT, db, live, require_user
 
 # isort: split
 from bot.languages import SUPPORTED_LANGUAGES, language_fallbacks, normalize_language
@@ -41,26 +41,45 @@ def identity(item):
 
 
 _cover_index_cache = None
+LIVE_COVERS = DATA / "covers"
+
+
+def invalidate_cache():
+    global _cover_index_cache
+    with _cache_lock:
+        _cache.clear()
+    _cover_index_cache = None
+
+
+def _cover_exists(filename: str) -> bool:
+    if not filename:
+        return False
+    return (LIVE_COVERS / filename).is_file() or (
+        Path(__file__).parent / "static" / "covers" / filename
+    ).is_file()
 
 
 def _cover_index():
     global _cover_index_cache
     if _cover_index_cache is not None:
         return _cover_index_cache
-    index_path = Path(__file__).parent / "static" / "covers" / "index.json"
-    try:
-        data = json.loads(index_path.read_bytes())
-        _cover_index_cache = (
-            data.get("by_link") or {},
-            data.get("by_slug") or {},
-        )
-    except (OSError, ValueError):
-        _cover_index_cache = ({}, {})
+    by_link = {}
+    by_slug = {}
+    for index_path in (
+        Path(__file__).parent / "static" / "covers" / "index.json",
+        LIVE_COVERS / "index.json",
+    ):
+        try:
+            data = json.loads(index_path.read_bytes())
+            by_link.update(data.get("by_link") or {})
+            by_slug.update(data.get("by_slug") or {})
+        except (OSError, ValueError):
+            continue
+    _cover_index_cache = (by_link, by_slug)
     return _cover_index_cache
 
 
 def cover_for(slug: str, link: str = "") -> str:
-    covers_dir = Path(__file__).parent / "static" / "covers"
     by_link, by_slug = _cover_index()
     fallback = None
     if link:
@@ -68,7 +87,7 @@ def cover_for(slug: str, link: str = "") -> str:
     if not fallback and slug:
         clean = slug.split("~", 1)[0].lower()
         fallback = by_slug.get(clean)
-    if fallback and (covers_dir / fallback).is_file():
+    if fallback and _cover_exists(fallback):
         return "/static/covers/" + fallback
     return ""
 
@@ -80,16 +99,15 @@ def _thumbnail(item):
     if item["type"] == "icon":
         iconpacks.enrich(item)
     elif item["type"] == "plugin" and item["link"]:
-        covers_dir = Path(__file__).parent / "static" / "covers"
         filename = identity(item) + ".webp"
-        if (covers_dir / filename).is_file():
+        if _cover_exists(filename):
             item["cover"] = "/static/covers/" + filename
             return
         by_link, by_slug = _cover_index()
         fallback = by_link.get(item["link"].lower()) or by_slug.get(
             (item.get("slug") or "").lower()
         )
-        if fallback and (covers_dir / fallback).is_file():
+        if fallback and _cover_exists(fallback):
             item["cover"] = "/static/covers/" + fallback
 
 

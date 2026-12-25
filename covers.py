@@ -159,6 +159,104 @@ async def download(refs, bot, local, dest):
     return count
 
 
+_checked_live: set[tuple[str, str]] = set()
+
+
+async def sync_live_covers(bot, limit: int = 30) -> int:
+    from contextlib import closing
+    import catalog_api
+    from common import db
+
+    dest = DATA / "covers"
+    dest.mkdir(parents=True, exist_ok=True)
+    index_path = dest / "index.json"
+    try:
+        live_idx = json.loads(index_path.read_bytes())
+    except (OSError, ValueError):
+        live_idx = {}
+    by_link = dict(live_idx.get("by_link") or {})
+    by_slug = dict(live_idx.get("by_slug") or {})
+
+    items, _ = catalog_api._read_catalog("plugin", "ru")
+    items_by_slug = {it["slug"]: it for it in items}
+
+    candidates = []
+    with closing(db("catalog")) as conn:
+        rows = conn.execute(
+            "SELECT slug, payload FROM plugins_items ORDER BY sort_order DESC"
+        ).fetchall()
+    for row in rows:
+        slug = row["slug"]
+        it = items_by_slug.get(slug)
+        if not it or not it.get("link"):
+            continue
+        key = identity(it)
+        if catalog_api._cover_exists(key + ".webp"):
+            continue
+        if catalog_api.cover_for(slug, it["link"]):
+            continue
+        try:
+            payload = json.loads(row["payload"])
+        except (TypeError, ValueError):
+            continue
+        finfo = payload.get("file") or {}
+        file_id = finfo.get("file_id")
+        ext = "." + str(finfo.get("file_extension") or "").lstrip(".").lower()
+        if not file_id or ext not in (".plugin", ".elyx", ".eaf"):
+            continue
+        if (key, file_id) in _checked_live:
+            continue
+        candidates.append((key, slug, it["link"], file_id, ext))
+        if len(candidates) >= limit:
+            break
+
+    if not candidates:
+        return 0
+
+    sticker_cache = {}
+    saved = 0
+    for key, slug, link, file_id, ext in candidates:
+        _checked_live.add((key, file_id))
+        try:
+            tg_file = await bot.get_file(file_id)
+            max_bytes = MAX_SOURCE if ext == ".plugin" else min(MAX_BUNDLE, 25 * 1024 * 1024)
+            if not tg_file or not tg_file.file_path or (tg_file.file_size and tg_file.file_size > max_bytes):
+                continue
+            buf = await bot.download_file(tg_file.file_path)
+            raw_plugin = buf.read() if hasattr(buf, "read") else bytes(buf)
+            ref = icon_ref(document_metadata(raw_plugin, ext).get("__icon__"))
+            if not ref:
+                continue
+            pack, number = ref
+            if pack not in sticker_cache:
+                sticker_cache[pack] = (await bot.get_sticker_set(name=pack)).stickers
+            sticker = sticker_cache[pack][number]
+            sfile = (
+                sticker.thumbnail
+                if sticker.is_animated or sticker.is_video
+                else sticker
+            )
+            if not sfile or (sfile.file_size and sfile.file_size > 1024 * 1024):
+                continue
+            sbuf = await bot.download(sfile)
+            raw_img = sbuf.getvalue() if hasattr(sbuf, "getvalue") else sbuf.read()
+            save_image(raw_img, key, dest)
+            fname = key + ".webp"
+            by_link[link.lower()] = fname
+            by_slug[slug.lower()] = fname
+            saved += 1
+            await asyncio.sleep(0.25)
+        except Exception:
+            continue
+
+    if saved:
+        index_path.write_text(
+            json.dumps({"by_link": by_link, "by_slug": by_slug}, ensure_ascii=False)
+        )
+        catalog_api.invalidate_cache()
+    return saved
+
+
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--history", type=Path)
