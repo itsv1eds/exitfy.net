@@ -57,7 +57,7 @@ function track(event, slug = "", name = "", source = "") {
   try {
     fetch("/api/metrics", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Extera": "1" },
       body: JSON.stringify({ event, slug, name, source }),
       keepalive: true,
     }).catch(() => {});
