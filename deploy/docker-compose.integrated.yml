@@ -1,0 +1,21 @@
+services:
+  exitfy:
+    build:
+      context: .
+      dockerfile: exitfy.net/deploy/Dockerfile.integrated
+    container_name: exitfy-live
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 1024m
+    ports:
+      - "127.0.0.1:8174:8174"
+    volumes:
+      - ./data:/data
+      - ./sessions:/app/exteraPluginsRobot/sessions
+    env_file:
+      - path: ./live.env
+        required: false

@@ -1,0 +1,97 @@
+.ad-panel {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px 0;
+  overflow-wrap: anywhere;
+}
+.ad-panel h1 {
+  font-size: clamp(28px, 5vw, 46px);
+  margin: 0 0 24px;
+}
+.ad-panel .ad-tabs,
+.ad-panel form,
+.ad-panel label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ad-panel .ad-tabs,
+.ad-panel form {
+  margin: 16px 0;
+}
+.ad-panel button,
+.ad-panel select,
+.ad-panel input,
+.ad-panel textarea {
+  font: inherit;
+  font-size: 14px;
+  color: #faf9ff;
+  background: #232229;
+  border: 1px solid #393740;
+  border-radius: 12px;
+  padding: 10px 14px;
+  max-width: 100%;
+  min-width: 0;
+}
+.ad-panel button,
+.ad-panel summary,
+.ad-panel label {
+  cursor: pointer;
+}
+.ad-panel button:hover,
+.ad-panel button[aria-pressed="true"],
+.ad-panel form button:first-of-type {
+  background: var(--accent);
+  color: #171123;
+}
+.ad-panel button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ad-panel input:not([type="checkbox"]) {
+  flex: 1 1 175px;
+}
+.ad-panel input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+.ad-panel textarea {
+  flex: 1 0 100%;
+  min-height: 110px;
+  resize: vertical;
+}
+.ad-panel .ad-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+.ad-panel article {
+  border: 1px solid #ffffff17;
+  background: var(--panel);
+  padding: 20px;
+  border-radius: 20px;
+  min-width: 0;
+}
+.ad-panel article h3 {
+  margin: 8px 0;
+  font-size: 20px;
+}
+.ad-panel article p {
+  white-space: pre-wrap;
+  max-height: 260px;
+  overflow: auto;
+  line-height: 1.55;
+}
+.ad-panel small {
+  display: block;
+  color: #b8b5c5;
+  font-size: 13px;
+}
+.ad-panel details {
+  margin: 12px 0;
+  color: var(--accent);
+}
+.ad-panel label {
+  font-size: 14px;
+}

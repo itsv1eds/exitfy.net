@@ -1,0 +1,26 @@
+{
+  "name": "exitfy.net",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": ".venv/bin/python -m unittest -q",
+    "build": "esbuild static/app.js static/scene.js --bundle --splitting --format=esm --minify --outdir=static/dist && cp node_modules/@fontsource-variable/onest/files/onest-latin-wght-normal.woff2 node_modules/@fontsource-variable/onest/files/onest-cyrillic-wght-normal.woff2 static/dist/",
+    "smoke": "node smoke.mjs",
+    "art": "node pattern.mjs",
+    "preview": "test -f .icon-cache/catalog.sqlite3 && WEB_WITH_BOT=0 WEB_WRITE=0 CATALOG_SQLITE_PATH=\"$PWD/.icon-cache/catalog.sqlite3\" .venv/bin/python server.py",
+    "sync:preview": ".venv/bin/python channel_icons.py --preview"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@fontsource-variable/onest": "^5.3.2",
+    "remixicon": "^4.9.1",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3"
+  },
+  "type": "module"
+}

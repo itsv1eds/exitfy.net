@@ -1,0 +1,505 @@
+import asyncio
+import hashlib
+import html
+import json
+from contextlib import closing
+from datetime import datetime, timezone
+
+from aiohttp import web
+from common import LIMITED, bot_instance, db, live, require_admin
+from core.categories import CATEGORY_KEYS, categories_for, normalize_categories
+
+from decisions import decide
+
+LIMIT = 16
+TABLES = {
+    "queue": ("admin", "requests_items", "sort_order DESC", "request_id", "status"),
+    "users": ("admin", "users_items", "banned DESC, user_id", "user_id", "banned"),
+    "catalog": ("catalog", "plugins_items", "sort_order DESC", "slug", "status"),
+    "audit": ("audit", "events", "id DESC", "id", None),
+}
+TASKS = web.AppKey("admin_tasks", set)
+
+
+def pick(item, *keys):
+    return {
+        k: item[k] for k in keys if k in item and isinstance(item[k], (str, int, float))
+    }
+
+
+def revision(item):
+    return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+
+
+def project(section, key, item, actor):
+    if section == "audit":
+        return pick(item, "created_at", "event", "actor_id", "actor", "request_id")
+    base = {"id": str(key), "rev": revision(item)}
+    if section == "users":
+        return base | pick(
+            item, "username", "first_name", "language", "banned", "ban_reason"
+        )
+    if section == "catalog":
+        local = item.get("ru") or item.get("en")
+        name = local.get("name") if isinstance(local, dict) else None
+        return (
+            base
+            | pick(item, "status", "version", "updated_at")
+            | {
+                "name": name or pick(item, "name").get("name"),
+                "categories": categories_for(item),
+            }
+        )
+    payload = item.get("payload") or {}
+    plugin = payload.get("plugin") or payload.get("icon") or {}
+    votes = payload.get("moderation_votes") or {}
+    return (
+        base
+        | pick(item, "type", "status", "submitted_at")
+        | pick(
+            payload,
+            "user_id",
+            "username",
+            "admin_comment",
+            "appeal_comment",
+            "description_ru",
+            "usage_ru",
+            "changelog",
+        )
+        | pick(plugin, "name", "version", "description", "sha256")
+        | {
+            "votes": [
+                pick(v, "vote", "reason") | {"mine": str(actor) == k}
+                for k, v in votes.items()
+                if isinstance(v, dict)
+            ],
+            "decision": bool(payload.get("plugin"))
+            and not payload.get("icon")
+            and payload.get("submission_type") != "icon"
+            and item.get("type") in ("new", "update")
+            and not item.get("history_only")
+            and str(actor) != str(payload.get("user_id"))
+            and not payload.get("update_notification_pending"),
+            "appeal": bool(payload.get("is_appeal")),
+            "votable": item.get("status") in ("pending", "error", "scheduled")
+            and item.get("type") != "delete"
+            and not payload.get("update_notification_pending")
+            and not item.get("history_only")
+            and str(actor) != str(payload.get("user_id")),
+        }
+    )
+
+
+def document(section, actor, offset):
+    with closing(db("admin")) as conn:
+        row = conn.execute(
+            "SELECT value FROM documents WHERE key=?",
+            ("meta:broadcasts" if section == "broadcast" else "meta:poster",),
+        ).fetchone()
+    doc = json.loads(row[0]) if row else {}
+    result = {}
+    if section == "poster":
+        result["channels"] = [
+            pick(c, "chat_id", "title")
+            for c in doc.get("channels", [])
+            if actor == c.get("owner_user_id") or actor in (c.get("admin_ids") or [])
+        ]
+        posts = [
+            p for p in reversed(doc.get("posts", [])) if p.get("owner_user_id") == actor
+        ]
+        items = [
+            pick(p, "id", "status", "run_at", "chat_id")
+            | {
+                "text": html.unescape((p.get("content") or {}).get("html_text") or ""),
+                "rev": revision(p),
+            }
+            for p in posts
+        ]
+    else:
+        items = [
+            pick(
+                r, "kind", "total", "sent", "failed", "status", "created_at", "actor_id"
+            )
+            for r in reversed(doc.get("runs", []))
+        ]
+    return result | {"items": items[offset : offset + LIMIT], "total": len(items)}
+
+
+def listing(section, actor, query, limited=False):
+    page = query.get("page", "0")
+    if not page.isdecimal() or len(page) > 6:
+        raise web.HTTPBadRequest()
+    offset = int(page) * LIMIT
+    if section not in TABLES:
+        return document(section, actor, offset)
+    source, table, order, key, status = TABLES[section]
+    where = "1"
+    params = []
+    if limited:
+        if section != "queue":
+            raise web.HTTPForbidden()
+        where = """status IN ('pending','scheduled','error')
+          AND json_extract(CAST(payload AS TEXT),'$.type') IN ('new','update')
+          AND COALESCE(json_extract(CAST(payload AS TEXT),'$.history_only'),0)=0
+          AND COALESCE(json_extract(CAST(payload AS TEXT),'$.payload.update_notification_pending'),0)=0
+          AND COALESCE(CAST(json_extract(CAST(payload AS TEXT),'$.payload.user_id') AS TEXT),'') != ?"""
+        params.append(str(actor))
+    value = query.get("filter", "")
+    if status and value:
+        where += f" AND {status}=?"
+        params.append(value)
+    search = query.get("q", "").strip()
+    if len(search) > 160:
+        raise web.HTTPBadRequest()
+    if search:
+        paths = {
+            "queue": ("payload.plugin.name", "payload.username", "payload.user_id"),
+            "catalog": ("name", "ru.name", "en.name"),
+            "users": ("username", "first_name"),
+            "audit": ("event", "actor_id", "request_id"),
+        }[section]
+        if limited:
+            paths = ("payload.plugin.name",)
+        columns = [key] + [
+            f"json_extract(CAST(payload AS TEXT),'$.{p}')" for p in paths
+        ]
+        where += " AND (" + " OR ".join(f"instr(fold({c}),?)" for c in columns) + ")"
+        params.extend([search.casefold()] * len(columns))
+    with closing(db(source)) as conn:
+        conn.create_function("fold", 1, lambda s: str(s or "").casefold())
+        total = conn.execute(
+            f"SELECT count(*) FROM {table} WHERE {where}", params
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT {key},payload FROM {table} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+            [*params, LIMIT, offset],
+        )
+        items = [project(section, k, json.loads(raw), actor) for k, raw in rows]
+    if limited:
+        for item in items:
+            for field_name in (
+                "user_id",
+                "username",
+                "appeal_comment",
+                "admin_comment",
+                "decision",
+            ):
+                item.pop(field_name, None)
+            item["votes"] = [v for v in item["votes"] if v["mine"]]
+    return {
+        "items": items,
+        "total": total,
+        "categories": CATEGORY_KEYS if section == "catalog" else [],
+    }
+
+
+async def read(request):
+    actor = require_admin(
+        request, allow_moderator=request.match_info["section"] == "queue"
+    )
+    result = await asyncio.to_thread(
+        listing,
+        request.match_info["section"],
+        actor,
+        request.query,
+        request.get(LIMITED, False),
+    )
+    try:
+        live()
+        writable = True
+    except web.HTTPForbidden:
+        writable = False
+    return web.json_response(
+        result | {"limit": LIMIT, "writable": writable},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def field(data, key, limit=200):
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise web.HTTPBadRequest(text="Проверьте заполнение полей")
+    return value.strip()
+
+
+def check(item, data):
+    if not item or revision(item) != data.get("rev"):
+        raise web.HTTPConflict(text="Данные изменились. Обновите список")
+
+
+async def refresh_vote(bot, rid, updated):
+    from bot.routers.moderation_flow import _refresh_vote_surfaces
+
+    await _refresh_vote_surfaces(bot, rid, updated, {}, None)
+
+
+async def vote(actor, data):
+    rid = field(data, "id")
+    choice = field(data, "vote")
+    reason = field(data, "reason", 500)
+    if choice not in ("yes", "no"):
+        raise web.HTTPBadRequest()
+    from bot.services import moderation as mod
+    from bot.services.audit import add_audit_event
+    from core import request_store as store
+    from core.storage import flush_documents
+
+    if not store.acquire_request_lock(rid):
+        raise web.HTTPConflict()
+    try:
+        entry = store.get_request_by_id(rid)
+        check(entry, data)
+        if (
+            entry.get("type") not in {"new", "update"}
+            or not mod.can_accept_vote(entry)
+            or str((entry.get("payload") or {}).get("user_id")) == str(actor)
+        ):
+            raise web.HTTPForbidden()
+        if mod.get_pending_vote(rid, actor):
+            raise web.HTTPConflict(text="Завершите начатое голосование в боте")
+        mod.start_pending_vote(rid, actor, "", str(actor), choice)
+        updated = mod.commit_pending_vote(rid, actor, reason)
+        if not updated:
+            raise web.HTTPConflict()
+        await flush_documents("requests")
+        add_audit_event(
+            "web.vote", actor_id=actor, request_id=rid, details={"vote": choice}
+        )
+    finally:
+        store.release_request_lock(rid)
+    try:
+        await refresh_vote(bot_instance(), rid, updated)
+    except Exception:
+        return "Голос записан. Не удалось обновить карточку в Telegram"
+    return "Голос записан"
+
+
+async def ban(actor, data):
+    uid = field(data, "id", 16)
+    if (
+        not uid.isdecimal()
+        or int(uid) <= 0
+        or int(uid) == actor
+        or type(data.get("banned")) is not bool
+    ):
+        raise web.HTTPBadRequest()
+    from bot.cache import get_admins
+    from bot.services.audit import add_audit_event
+    from core import user_store as users
+
+    target = int(uid)
+    if target in get_admins():
+        raise web.HTTPForbidden()
+    with closing(db("admin")) as conn:
+        row = conn.execute(
+            "SELECT payload FROM users_items WHERE user_id=?", (str(target),)
+        ).fetchone()
+    check(json.loads(row[0]) if row else None, data)
+    if users.is_user_banned(target) == data["banned"]:
+        raise web.HTTPConflict()
+    if data["banned"]:
+        users.ban_user(target, field(data, "reason", 500))
+    else:
+        users.unban_user(target)
+    await users.flush_user_store()
+    add_audit_event(
+        "web.ban" if data["banned"] else "web.unban",
+        actor_id=actor,
+        details={"user_id": target},
+    )
+    return "Доступ изменён"
+
+
+async def category(actor, data):
+    slug = field(data, "id")
+    try:
+        keys = normalize_categories(data.get("categories"), strict=True)
+    except ValueError:
+        raise web.HTTPBadRequest() from None
+    if not keys:
+        raise web.HTTPBadRequest(text="Выберите от одной до трёх категорий")
+    from bot.services.audit import add_audit_event
+    from core.catalog import invalidate_catalog_cache
+    from core.storage import flush_documents, load_plugins, save_plugins
+
+    doc = load_plugins()
+    matches = [p for p in doc["plugins"] if p.get("slug") == slug]
+    if len(matches) != 1:
+        raise web.HTTPConflict()
+    item = matches[0]
+    check(item, data)
+    item.update(category=keys[0], categories=keys)
+    if "category_label" in item:
+        item["category_label"] = ", ".join(keys)
+    if "category_keys" in item:
+        item["category_keys"] = keys
+    if "category_key" in item:
+        item["category_key"] = keys[0]
+    item["updated_at"] = datetime.now(timezone.utc).isoformat()
+    save_plugins(doc)
+    invalidate_catalog_cache()
+    await flush_documents("plugins")
+    add_audit_event(
+        "web.category", actor_id=actor, details={"slug": slug, "categories": keys}
+    )
+    return "Категории в каталоге обновлены"
+
+
+async def schedule(actor, data):
+    try:
+        when = datetime.fromisoformat(field(data, "run_at"))
+        channel = int(field(data, "channel"))
+    except ValueError:
+        raise web.HTTPBadRequest() from None
+    if not when.tzinfo or when <= datetime.now(timezone.utc):
+        raise web.HTTPBadRequest(text="Выберите будущее время")
+    text = html.escape(field(data, "text", 3500))
+    from bot.services import poster
+    from core.storage import flush_documents
+
+    if not poster.can_manage(poster.get_channel(channel), actor):
+        raise web.HTTPForbidden()
+    if not await poster.is_channel_admin(bot_instance(), channel, actor):
+        raise web.HTTPForbidden()
+    repeat = int(data.get("repeat_days", 0))
+    delete = int(data.get("delete_after_minutes", 0))
+    if not 0 <= repeat <= 365 or not 0 <= delete <= 2879:
+        raise web.HTTPBadRequest()
+    poster.add_post(
+        actor,
+        channel,
+        when.astimezone(timezone.utc).isoformat(),
+        {"html_text": text, "repeat_days": repeat, "delete_after_minutes": delete},
+    )
+    await flush_documents("poster")
+    return "Пост запланирован"
+
+
+async def cancel(actor, data):
+    from bot.services import poster
+    from core.storage import flush_documents
+
+    pid = field(data, "id")
+    check(poster.get_post(pid), data)
+    if not poster.cancel_post(pid, actor):
+        raise web.HTTPConflict()
+    await flush_documents("poster")
+    return "Публикация отменена"
+
+
+async def broadcast(actor, data, tasks):
+    kind = field(data, "kind")
+    text = html.escape(field(data, "text", 3500))
+    if kind not in ("all", "moderation") or data.get("confirm") != kind:
+        raise web.HTTPBadRequest()
+    from bot.cache import get_admins
+    from bot.services.broadcast import claim_broadcast, deliver_broadcast
+    from core.user_store import is_broadcast_enabled, list_users
+
+    recipients = (
+        sorted(get_admins())
+        if kind == "moderation"
+        else sorted(
+            {
+                int(u["user_id"])
+                for u in list_users()
+                if u.get("user_id")
+                and not u.get("banned")
+                and is_broadcast_enabled(int(u["user_id"]))
+            }
+        )
+    )
+    if not recipients:
+        raise web.HTTPConflict(text="Нет получателей")
+    bot = bot_instance()
+    run = await claim_broadcast(
+        kind, len(recipients), text=text, actor_id=actor, actor=str(actor)
+    )
+    if not run:
+        raise web.HTTPConflict(text="Рассылка уже выполняется")
+    task = asyncio.create_task(deliver_broadcast(bot, recipients, text, run))
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return f"Рассылка запущена для {len(recipients)} получателей"
+
+
+ACTIONS = {
+    "decision": decide,
+    "vote": vote,
+    "ban": ban,
+    "category": category,
+    "schedule": schedule,
+    "cancel": cancel,
+}
+
+
+async def write(request):
+    actor = require_admin(
+        request, allow_moderator=request.match_info["action"] == "vote"
+    )
+    live()
+    if request.content_type != "application/json":
+        raise web.HTTPUnsupportedMediaType()
+    try:
+        data = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest() from None
+    if not isinstance(data, dict):
+        raise web.HTTPBadRequest()
+    action = request.match_info["action"]
+    if action == "broadcast":
+        message = await broadcast(actor, data, request.app[TASKS])
+    else:
+        message = await ACTIONS[action](actor, data)
+    return web.json_response({"message": message})
+
+
+async def drain(app):
+    await asyncio.gather(*app[TASKS], return_exceptions=True)
+
+
+async def preferences(request):
+    uid = require_admin(request, allow_moderator=True)
+    from bot.routers.admin_flow import _admin_notification_label_items
+    from bot.services.admin_notifications import (
+        admin_notification_preferences,
+        set_admin_notification_preference,
+    )
+    from bot.services.audit import add_audit_event
+    from core.storage import flush_all
+
+    labels = dict(_admin_notification_label_items(uid, "ru"))
+    if request.method == "POST":
+        live()
+        data = await request.json()
+        key = data["key"]
+        if key not in labels or type(data["enabled"]) is not bool:
+            raise web.HTTPBadRequest()
+        set_admin_notification_preference(uid, key, data["enabled"])
+        await flush_all()
+        add_audit_event(
+            "admin.notification_preference_changed",
+            actor_id=uid,
+            details={"key": key, "enabled": data["enabled"]},
+        )
+    prefs = admin_notification_preferences(uid)
+    return web.json_response(
+        [
+            {"key": k, "label": v, "enabled": prefs.get(k, True)}
+            for k, v in labels.items()
+        ]
+    )
+
+
+def setup(app):
+    app.router.add_get("/api/admin/preferences", preferences)
+    app.router.add_post("/api/admin/preferences", preferences)
+    app[TASKS] = set()
+    app.on_shutdown.append(drain)
+    app.router.add_get(
+        "/api/admin/{section:queue|catalog|users|poster|audit|broadcast}", read
+    )
+    app.router.add_post(
+        "/api/admin/{action:decision|vote|category|ban|schedule|cancel|broadcast}",
+        write,
+    )

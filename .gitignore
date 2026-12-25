@@ -1,0 +1,26 @@
+.DS_Store
+.venv/
+node_modules/
+__pycache__/
+*.py[cod]
+.*cache/
+.env*
+static/dist/
+static/covers/
+preview/
+deploy/exitfy-*.conf
+deploy/run-stage.sh
+
+# Локальные данные Telegram и файлы авторов
+*.sqlite*
+*.db
+*.session*
+*.plugin
+*.elyx
+*.eaf
+*.pem
+*.key
+private/
+sessions/
+uploads/
+public.json

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>exteraGram Utilities</title>
+    <meta name="theme-color" content="#110e18" />
+    <link rel="icon" href="/static/logo.svg" />
+    <link
+      rel="preload"
+      href="/static/dist/onest-latin-wght-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="/static/site.css" />
+    <link rel="stylesheet" href="/static/author.css" />
+    <link rel="stylesheet" href="/static/admin.css" />
+    <link rel="stylesheet" href="/static/telegram.css" />
+    <script type="module" src="/static/dist/app.js"></script>
+  </head>
+  <body>
+    <div class="sky" aria-hidden="true"></div>
+    <header class="top">
+      <div class="wrap bar">
+        <nav aria-label="Разделы"></nav>
+        <div class="actions"></div>
+      </div>
+    </header>
+    <main class="wrap">
+      <section id="home">
+        <div class="hero">
+          <div class="intro">
+            <button class="mascot" aria-label="Повернуть логотип">
+              <img src="/static/logo.svg" alt="" />
+            </button>
+            <div class="type">
+              <h1>exteraGram Utilities</h1>
+              <p>Плагины и иконпаки для exteraGram</p>
+            </div>
+          </div>
+          <label class="search"
+            ><input
+              type="search"
+              maxlength="200"
+              placeholder="Поиск по названию или автору"
+              aria-label="Поиск по каталогу"
+            /><kbd>⌘ K</kbd></label
+          >
+
+          <section
+            class="showcase"
+            aria-label="Последние плагины"
+            aria-roledescription="Карусель"
+          >
+            <div class="feed" role="group" aria-label="Последние релизы">
+              <button type="button" data-feed="latest" aria-pressed="true">
+                Новые
+              </button>
+              <button type="button" data-feed="updated" aria-pressed="false">
+                Обновления
+              </button>
+            </div>
+            <div class="stage"><div class="fan" id="latest"></div></div>
+            <div class="turns">
+              <button aria-label="Предыдущая карточка"></button>
+              <div class="choice" aria-live="polite" aria-atomic="true"></div>
+              <button aria-label="Следующая карточка"></button>
+            </div>
+          </section>
+        </div>
+        <div class="tools">
+          <div id="types"></div>
+          <button
+            id="options"
+            aria-label="Настроить каталог"
+            aria-expanded="false"
+            aria-controls="filters"
+          ></button>
+          <div id="filters"></div>
+        </div>
+        <div id="items"></div>
+        <div id="pages"></div>
+      </section>
+      <div id="private" hidden></div>
+    </main>
+    <footer class="wrap">
+      <a class="signature" href="#catalog"
+        ><img src="/static/logo.svg" width="26" alt="" />exteraGram Utilities</a
+      ><a href="/api/docs">API</a><a href="/legal" id="legal-link">FAQ и право</a
+      ><a href="/static/NOTICE.txt">Лицензии</a
+      ><button id="guide">Правила публикации</button
+      ><a class="bot-link" href="https://t.me/exteraPluginsRobot">Бот</a
+      ><a href="https://t.me/exteraPluginsSup">Канал</a>
+    </footer>
+    <dialog></dialog>
+    <div class="toast" role="status" hidden></div>
+  </body>
+</html>
