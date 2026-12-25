@@ -53,6 +53,16 @@ import { author } from "./author.js";
 import { admin } from "./admin.js";
 import { profilePage } from "./profile.js";
 const $ = (s) => document.querySelector(s);
+function track(event, slug = "", name = "", source = "") {
+  try {
+    fetch("/api/metrics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event, slug, name, source }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
 const icon = ([unit, paths], size = 19) =>
   '<svg aria-hidden="true" fill="currentColor" width="' +
   size +
@@ -267,8 +277,10 @@ for (const button of document.querySelectorAll("[data-feed]")) {
     if (
       button.dataset.feed !== feed ||
       $(".showcase").hasAttribute("aria-busy")
-    )
+    ) {
+      track("feed_switch", "", "", button.dataset.feed);
       showFeed(button.dataset.feed);
+    }
   };
 }
 syncFeedButtons();
@@ -571,11 +583,16 @@ function renderDetailModal(p, source = null, feedIdx = -1, flipDir = 0) {
         open ? tr("hideSpoiler") : tr("showSpoiler"),
       );
     };
+  const tgLink = dlg.querySelector(".info-actions a.primary");
+  if (tgLink) {
+    tgLink.onclick = () => track("plugin_tg_click", p.slug || p.key || "", p.name || "", isFeed ? "feed" : view);
+  }
   const copy = $(".copy-link");
   if (copy) {
     const note = $(".link-note");
     let timer;
     copy.onclick = async () => {
+      track("plugin_share", p.slug || p.key || "", p.name || "", isFeed ? "feed" : view);
       try {
         await navigator.clipboard.writeText(share);
         note.querySelector("span").textContent = tr("linkCopied");
@@ -609,6 +626,7 @@ async function openDirect(type, key) {
         state.lang,
     );
     if (n !== selected || dlg.open) return;
+    track("plugin_open", p.slug || p.key || "", p.name || "", "direct");
     renderDetailModal(p, null);
   } catch {
     history.replaceState(null, "", "/" + location.hash);
@@ -631,6 +649,7 @@ async function flipFeed(dir) {
         state.lang,
     );
     if (n !== selected || !dlg.open) return;
+    track("plugin_open", p.slug || p.key || "", p.name || "", "feed");
     renderDetailModal(p, null, nextIndex, dir);
   } catch (e) {
     toast(e.message);
@@ -682,6 +701,7 @@ async function details(i, collection, source) {
     (collection !== latest || !source.closest(".current"))
   )
     return;
+  track("plugin_open", p.slug || p.key || "", p.name || "", collection === latest ? "feed" : view);
   renderDetailModal(p, source, collection === latest ? Number(i) : -1);
 }
 function drawCards(from = 0) {
@@ -987,7 +1007,10 @@ search.oninput = () => {
     window.scrollTo(0, 0);
   state.page = 1;
   clearTimeout(debounce);
-  debounce = setTimeout(() => load(1), 220);
+  debounce = setTimeout(() => {
+    if (state.q.trim()) track("search", "", state.q.trim().slice(0, 80), state.type);
+    load(1);
+  }, 220);
 };
 document.addEventListener("keydown", (e) => {
   if (
@@ -1011,6 +1034,8 @@ function syncStaticTexts() {
   if (legal) legal.textContent = tr("legalFooter");
   const owner = $("#owner-link");
   if (owner) owner.innerHTML = esc(tr("ownerFooter")) + icon(External, 15);
+  const src = $("#source-link");
+  if (src) src.innerHTML = esc(tr("sourceFooter")) + icon(External, 15);
   const notice = $('footer a[href="/static/NOTICE.txt"]');
   if (notice) notice.textContent = tr("licenses");
   const botLink = $("footer .bot-link");
@@ -1077,6 +1102,7 @@ function renderChrome() {
     "</button>";
   $(".actions .lang-switch").onclick = async () => {
     const target = getLang() === "ru" ? "en" : "ru";
+    track("lang_switch", "", "", target);
     setLang(target);
     state.lang = target;
     syncStaticTexts();
@@ -1117,6 +1143,7 @@ function renderChrome() {
 }
 async function route() {
   const page = location.hash.slice(1) || "catalog";
+  track("tab_switch", "", "", page);
   if (page !== "catalog" && (!user.user || user.staging)) {
     history.replaceState(null, "", "/");
     login();

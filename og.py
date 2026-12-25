@@ -879,6 +879,7 @@ async def legal_page(request: web.Request) -> web.Response:
       <p><strong>How are plugins checked?</strong> Submissions are reviewed by moderators against the <a href="/">publishing rules</a> before appearing in the catalog.</p>
       <p><strong>How do I publish my own plugin?</strong> Sign in with Telegram and open "Add plugin" in the top bar, or submit directly via <a href="https://t.me/exteraPluginsRobot">@exteraPluginsRobot</a>.</p>
       <p><strong>Is there a public API?</strong> Yes, read-only JSON endpoints and OpenAPI 3.1 schema are documented at <a href="/api/docs">/api/docs</a>.</p>
+      <p><strong>Is the website open source?</strong> Yes, the site source code is published on GitHub at <a href="https://github.com/itsv1eds/exitfy.net" target="_blank" rel="noopener">github.com/itsv1eds/exitfy.net</a>.</p>
     </section>
 """
     else:
@@ -910,6 +911,7 @@ async def legal_page(request: web.Request) -> web.Response:
       <p><strong>Проверяются ли плагины?</strong> Да, перед публикацией заявки проходят модерацию по правилам каталога.</p>
       <p><strong>Как добавить свой плагин или обновление?</strong> Войдите через Telegram и нажмите «Добавить плагин» в шапке сайта, либо отправьте заявку через <a href="https://t.me/exteraPluginsRobot">@exteraPluginsRobot</a>.</p>
       <p><strong>Есть ли открытое API?</strong> Да, публичные методы и схема OpenAPI 3.1 описаны на странице <a href="/api/docs">/api/docs</a>.</p>
+      <p><strong>Исходный код сайта открыт?</strong> Да, исходный код веб-клиента и API опубликован на GitHub: <a href="https://github.com/itsv1eds/exitfy.net" target="_blank" rel="noopener">github.com/itsv1eds/exitfy.net</a>.</p>
     </section>
 """
     doc = f"""<!doctype html>

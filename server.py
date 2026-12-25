@@ -15,6 +15,7 @@ from aiohttp import web
 import catalog_api
 import common as c
 import iconpacks
+import metrics
 import og
 
 TRUST_PROXY = web.AppKey("trust_proxy", bool)
@@ -341,6 +342,48 @@ async def index(req):
     return await og.index_page(req)
 
 
+_avatar_cache = {}
+
+
+async def avatar(req):
+    uid = c.require_user(req)
+    now = time.time()
+    cached = _avatar_cache.get(uid)
+    if cached and cached[0] > now:
+        if cached[1] is None:
+            raise web.HTTPNotFound()
+        return web.Response(
+            body=cached[1],
+            content_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=1800"},
+        )
+    if not c.bot:
+        raise web.HTTPNotFound()
+    try:
+        photos = await c.bot.get_user_profile_photos(uid, limit=1)
+        if not photos or not photos.photos:
+            _avatar_cache[uid] = (now + 600, None)
+            raise web.HTTPNotFound()
+        sizes = photos.photos[0]
+        pick = sizes[1] if len(sizes) > 1 else sizes[0]
+        tg_file = await c.bot.get_file(pick.file_id)
+        buf = await c.bot.download_file(tg_file.file_path)
+        raw = buf.read() if hasattr(buf, "read") else bytes(buf)
+        _avatar_cache[uid] = (now + 1800, raw)
+        if len(_avatar_cache) > 256:
+            _avatar_cache.pop(next(iter(_avatar_cache)))
+        return web.Response(
+            body=raw,
+            content_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=1800"},
+        )
+    except web.HTTPException:
+        raise
+    except Exception:
+        _avatar_cache[uid] = (now + 300, None)
+        raise web.HTTPNotFound() from None
+
+
 def app():
     import admin
     import author
@@ -352,6 +395,7 @@ def app():
             web.get("/", index),
             web.get("/demo", index),
             web.get("/api/session", session),
+            web.get("/api/avatar", avatar),
             web.get("/api/rules", public_rules),
             web.post("/api/login", login),
             web.post("/api/mini", mini),
@@ -360,7 +404,7 @@ def app():
             web.static("/static", c.ROOT / "static"),
         ]
     )
-    for module in (catalog_api, iconpacks, og, author, admin, groups):
+    for module in (catalog_api, iconpacks, metrics, og, author, admin, groups):
         module.setup(site)
     return site
 

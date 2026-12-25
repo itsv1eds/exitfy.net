@@ -10,6 +10,9 @@ static/covers/
 preview/
 deploy/exitfy-*.conf
 deploy/run-stage.sh
+test_*.py
+tests/
+*smoke*.mjs
 
 # Локальные данные Telegram и файлы авторов
 *.sqlite*

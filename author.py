@@ -53,6 +53,7 @@ def rules():
 
 
 def own_plugins(uid, username):
+    import catalog_api
     from core.catalog import find_user_plugins
 
     handle = username or (user_info(uid).get("username") or "")
@@ -61,10 +62,12 @@ def own_plugins(uid, username):
         fields = {
             k: plain((entry.get(k[-2:]) or {}).get(k[:-3])) for k in FIELDS
         }
+        link = ((entry.get("channel_message") or {}).get("link")) or ""
         yield dict(
             slug=entry["slug"],
             name=loc.get("name") or entry["slug"],
             version=loc.get("version"),
+            cover=catalog_api.cover_for(entry["slug"], link),
             categories=categories_for(entry),
             **fields,
         )
@@ -81,6 +84,8 @@ def can_appeal(entry, uid):
 
 
 def own_requests(uid):
+    import catalog_api
+
     with closing(db("storage")) as conn:
         rows = conn.execute(
             "SELECT payload FROM requests_items WHERE payload_user_id=? ORDER BY updated_at DESC",
@@ -113,6 +118,12 @@ def own_requests(uid):
                 if editable
                 else {}
             )
+            slug = (
+                payload.get("update_slug")
+                or payload.get("delete_slug")
+                or plugin.get("slug")
+                or entry["id"]
+            )
             yield dict(
                 editable=editable,
                 categories=categories_for(payload),
@@ -120,6 +131,7 @@ def own_requests(uid):
                 id=entry["id"],
                 name=plugin.get("name") or entry["id"],
                 version=plugin.get("version"),
+                cover=catalog_api.cover_for(slug),
                 type=entry.get("type"),
                 status=status,
                 updated=entry.get("updated_at"),

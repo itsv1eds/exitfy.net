@@ -7,7 +7,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 
 from aiohttp import web
+import catalog_api
 import common
+import metrics
 from common import LIMITED, bot_instance, db, live, require_admin
 from core.categories import CATEGORY_KEYS, categories_for, normalize_categories
 
@@ -44,17 +46,25 @@ def project(section, key, item, actor):
     if section == "catalog":
         local = item.get("ru") or item.get("en")
         name = local.get("name") if isinstance(local, dict) else None
+        link = ((item.get("channel_message") or {}).get("link")) or ""
         return (
             base
             | pick(item, "status", "version", "updated_at")
             | {
                 "name": name or pick(item, "name").get("name"),
+                "cover": catalog_api.cover_for(str(key), link),
                 "categories": categories_for(item),
             }
         )
     payload = item.get("payload") or {}
     plugin = payload.get("plugin") or payload.get("icon") or {}
     votes = payload.get("moderation_votes") or {}
+    slug = (
+        payload.get("update_slug")
+        or payload.get("delete_slug")
+        or plugin.get("slug")
+        or str(key)
+    )
     return (
         base
         | pick(item, "type", "status", "submitted_at")
@@ -70,6 +80,7 @@ def project(section, key, item, actor):
         )
         | pick(plugin, "name", "version", "description", "sha256")
         | {
+            "cover": catalog_api.cover_for(slug),
             "votes": [
                 pick(v, "vote", "reason") | {"mine": str(actor) == k}
                 for k, v in votes.items()
@@ -580,6 +591,7 @@ def _overview_data(actor, limited=False):
         },
         "blocklist_count": len(blocklist),
         "recent_audit": recent_audit,
+        "metrics": metrics.summary(7),
     }
 
 
@@ -588,6 +600,72 @@ async def overview(request):
     limited = bool(request.get(LIMITED))
     data = await asyncio.to_thread(_overview_data, actor, limited)
     return web.json_response(data, headers={"Cache-Control": "private, no-store"})
+
+
+def _enrich_blocklist(slugs: list[str], meta_map: dict) -> list[dict]:
+    if not slugs:
+        return []
+    wanted = set(slugs)
+    catalog_info = {}
+    try:
+        with closing(db("catalog")) as conn:
+            for row in conn.execute("SELECT slug, payload FROM plugins_items"):
+                s = (row["slug"] or "").lower()
+                if s in wanted:
+                    d = json.loads(row["payload"])
+                    loc = d.get("ru") or d.get("en") or {}
+                    link = ((d.get("channel_message") or {}).get("link")) or ""
+                    catalog_info[s] = {
+                        "name": loc.get("name") or s,
+                        "description": (loc.get("description") or "")[:240],
+                        "cover": catalog_api.cover_for(s, link),
+                    }
+    except Exception:
+        pass
+    req_info = {}
+    try:
+        with closing(db("admin")) as conn:
+            for row in conn.execute(
+                "SELECT request_id, payload FROM requests_items ORDER BY sort_order DESC"
+            ):
+                d = json.loads(row["payload"])
+                p = d.get("payload") or {}
+                pl = p.get("plugin") or {}
+                cand = (
+                    (pl.get("slug") or p.get("update_slug") or row["request_id"] or "")
+                    .strip()
+                    .lower()
+                )
+                if cand in wanted and cand not in req_info:
+                    req_info[cand] = {
+                        "name": pl.get("name") or cand,
+                        "description": (
+                            p.get("description_ru") or pl.get("description") or ""
+                        )[:240],
+                        "reason": (d.get("admin_comment") or "")[:240],
+                    }
+    except Exception:
+        pass
+    out = []
+    for slug in sorted(slugs):
+        saved = meta_map.get(slug) if isinstance(meta_map.get(slug), dict) else {}
+        cat = catalog_info.get(slug) or {}
+        req = req_info.get(slug) or {}
+        out.append(
+            {
+                "slug": slug,
+                "name": saved.get("name") or cat.get("name") or req.get("name") or slug,
+                "description": saved.get("description")
+                or cat.get("description")
+                or req.get("description")
+                or "",
+                "reason": saved.get("reason") or req.get("reason") or "",
+                "cover": saved.get("cover")
+                or cat.get("cover")
+                or catalog_api.cover_for(slug),
+            }
+        )
+    return out
 
 
 async def blocklist(request):
@@ -601,6 +679,11 @@ async def blocklist(request):
         for x in (cfg.get("plugin_blocklist") or [])
         if str(x).strip()
     ]
+    meta_map = (
+        dict(cfg.get("plugin_blocklist_meta"))
+        if isinstance(cfg.get("plugin_blocklist_meta"), dict)
+        else {}
+    )
     if request.method == "POST":
         live()
         data = await request.json()
@@ -608,11 +691,24 @@ async def blocklist(request):
         mode = data.get("action")
         if not slug or mode not in ("add", "remove"):
             raise web.HTTPBadRequest()
-        if mode == "add" and slug not in items:
-            items.append(slug)
+        if mode == "add":
+            if slug not in items:
+                items.append(slug)
+            entry = dict(meta_map.get(slug) or {})
+            if data.get("description"):
+                entry["description"] = field(data, "description", 300)
+            if data.get("reason"):
+                entry["reason"] = field(data, "reason", 300)
+            cover = catalog_api.cover_for(slug)
+            if cover:
+                entry["cover"] = cover
+            if entry:
+                meta_map[slug] = entry
         elif mode == "remove":
             items = [x for x in items if x != slug]
+            meta_map.pop(slug, None)
         cfg["plugin_blocklist"] = items
+        cfg["plugin_blocklist_meta"] = meta_map
         save_config(cfg)
         await flush_all()
         add_audit_event(
@@ -620,10 +716,11 @@ async def blocklist(request):
             actor_id=actor,
             details={"slug": slug},
         )
+    enriched = await asyncio.to_thread(_enrich_blocklist, items, meta_map)
     return web.json_response(
         {
             "writable": bool(common.bot and os.getenv("WEB_WRITE") == "1"),
-            "items": sorted(items),
+            "items": enriched,
         },
         headers={"Cache-Control": "private, no-store"},
     )

@@ -59,6 +59,20 @@ def _cover_index():
     return _cover_index_cache
 
 
+def cover_for(slug: str, link: str = "") -> str:
+    covers_dir = Path(__file__).parent / "static" / "covers"
+    by_link, by_slug = _cover_index()
+    fallback = None
+    if link:
+        fallback = by_link.get(link.lower())
+    if not fallback and slug:
+        clean = slug.split("~", 1)[0].lower()
+        fallback = by_slug.get(clean)
+    if fallback and (covers_dir / fallback).is_file():
+        return "/static/covers/" + fallback
+    return ""
+
+
 def _thumbnail(item):
     if _stage_artwork is not None:
         item.update(_stage_artwork.get(identity(item), {}))
