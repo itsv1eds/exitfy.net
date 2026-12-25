@@ -1,12 +1,12 @@
 :root {
   --ink: #f6f5fa;
-  --panel: #22212a;
-  --base: #14131a;
+  --panel: #191822;
+  --base: #0e0d14;
   --button: #a18af5;
   --button-ink: #16112b;
   --accent: #bca9ff;
-  --muted: #a9a7b6;
-  --border: color-mix(in srgb, var(--ink) 10%, transparent);
+  --muted: #9e9cae;
+  --border: color-mix(in srgb, var(--ink) 9%, transparent);
 }
 body {
   background: var(--base);
@@ -16,13 +16,57 @@ body {
   position: sticky;
   top: 0;
   z-index: 45;
-  background: color-mix(in srgb, var(--base) 76%, transparent);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 1px var(--border);
+  padding: 10px 0 6px;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--base) 92%, transparent), transparent);
+  backdrop-filter: none;
+  box-shadow: none;
 }
 .bar {
-  height: 64px;
-  font-size: 15px;
+  height: 56px;
+  font-size: 14px;
+}
+@media (min-width: 761px) {
+  .top nav,
+  .top .actions {
+    background: color-mix(in srgb, var(--panel) 84%, transparent);
+    backdrop-filter: blur(18px);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 6px;
+    gap: 4px;
+    box-shadow: 0 8px 28px rgb(0 0 0 / 28%);
+  }
+  .top nav a {
+    min-height: 38px;
+    padding: 0 14px;
+    border-radius: 999px;
+    font-weight: 560;
+    transition: background-color 0.18s, color 0.18s;
+  }
+  .top nav a:hover {
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+    color: var(--ink);
+  }
+  .top nav a.active {
+    background: var(--ink);
+    color: var(--base);
+    font-weight: 650;
+  }
+  .top nav a.active:after {
+    display: none;
+  }
+  .top .actions .add {
+    min-height: 38px;
+    padding: 0 12px;
+    border-radius: 999px;
+  }
+  .top .actions .add:hover {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .top .actions .primary {
+    min-height: 38px;
+    border-radius: 999px;
+  }
 }
 nav a {
   color: var(--muted);
@@ -431,7 +475,12 @@ nav a.active:after,
 @media (hover: hover) {
   .grid .card:hover {
     transform: translateY(-2px);
-    background: color-mix(in srgb, var(--panel) 88%, var(--accent));
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 34%);
+    background: color-mix(in srgb, var(--panel) 92%, var(--accent));
+  }
+  .grid .card:hover .meta strong {
+    color: var(--accent);
   }
 }
 .grid .card:active {

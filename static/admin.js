@@ -289,14 +289,17 @@ export async function admin(root, limited = false) {
             </div>
             <button type="button" class="adm-close" id="adm-close" aria-label="Закрыть">✕</button>
           </div>
-          <div class="adm-modal-body">
-            ${item.description_ru || item.description ? '<div class="adm-block"><h4>Описание</h4><p>' + e(item.description_ru || item.description) + "</p></div>" : ""}
-            ${item.usage_ru ? '<div class="adm-block"><h4>Использование</h4><p>' + e(item.usage_ru) + "</p></div>" : ""}
-            ${item.changelog ? '<div class="adm-block"><h4>Список изменений</h4><p>' + e(item.changelog) + "</p></div>" : ""}
-            ${item.admin_comment ? '<div class="adm-block"><h4>Комментарий модерации</h4><p>' + e(item.admin_comment) + "</p></div>" : ""}
-            ${item.appeal_comment ? '<div class="adm-block"><h4>Апелляция</h4><p>' + e(item.appeal_comment) + "</p></div>" : ""}
-            ${item.sha256 ? '<div class="adm-block"><h4>SHA-256</h4><code class="adm-hash">' + e(item.sha256) + "</code></div>" : ""}
-            <div class="adm-block"><h4>Голоса (${(item.votes || []).length})</h4>${votesHtml}</div>
+          <div class="adm-modal-body adm-split">
+            <div class="adm-col-main">
+              ${item.description_ru || item.description ? '<div class="adm-block"><h4>Описание</h4><p>' + e(item.description_ru || item.description) + "</p></div>" : ""}
+              ${item.usage_ru ? '<div class="adm-block"><h4>Использование</h4><p>' + e(item.usage_ru) + "</p></div>" : ""}
+              ${item.changelog ? '<div class="adm-block"><h4>Список изменений</h4><p>' + e(item.changelog) + "</p></div>" : ""}
+              ${item.admin_comment ? '<div class="adm-block"><h4>Комментарий модерации</h4><p>' + e(item.admin_comment) + "</p></div>" : ""}
+              ${item.appeal_comment ? '<div class="adm-block"><h4>Апелляция</h4><p>' + e(item.appeal_comment) + "</p></div>" : ""}
+              ${item.sha256 ? '<div class="adm-block"><h4>SHA-256</h4><code class="adm-hash">' + e(item.sha256) + "</code></div>" : ""}
+              <div class="adm-block"><h4>Голоса (${(item.votes || []).length})</h4>${votesHtml}</div>
+            </div>
+            <div class="adm-col-side">
 
             ${
               (write && item.votable) || canDecide
@@ -372,8 +375,9 @@ export async function admin(root, limited = false) {
                   : ""
               }
             </div>`
-                : ""
+                : '<div class="adm-block"><small>Действия недоступны для текущего статуса заявки.</small></div>'
             }
+            </div>
           </div>
         </div>
       </div>
