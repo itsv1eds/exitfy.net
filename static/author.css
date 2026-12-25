@@ -504,6 +504,28 @@
   flex-wrap: wrap;
   margin-top: auto;
 }
+.pr-plugin-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pr-plugin-stats span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: var(--panel-sunken);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pr-plugin-stats strong {
+  color: var(--ink);
+  font-weight: 650;
+}
 .pr-card-actions .pr-btn {
   padding: 7px 12px;
   font-size: 13px;

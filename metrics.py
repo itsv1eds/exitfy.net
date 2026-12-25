@@ -151,6 +151,39 @@ def summary(days: int = 7) -> dict:
     }
 
 
+def stats_for_slugs(slugs) -> dict[str, dict]:
+    clean = [s.strip().lower() for s in slugs if isinstance(s, str) and s.strip()]
+    if not clean:
+        return {}
+    result = {s: {"opens": 0, "tg_clicks": 0, "shares": 0} for s in clean}
+    placeholders = ",".join("?" for _ in clean)
+    try:
+        with _lock, closing(_connect()) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    LOWER(target) AS slug,
+                    SUM(CASE WHEN event = 'plugin_open' THEN 1 ELSE 0 END) AS opens,
+                    SUM(CASE WHEN event = 'plugin_tg_click' THEN 1 ELSE 0 END) AS tg_clicks,
+                    SUM(CASE WHEN event = 'plugin_share' THEN 1 ELSE 0 END) AS shares
+                FROM events
+                WHERE LOWER(target) IN ({placeholders})
+                  AND event IN ('plugin_open', 'plugin_tg_click', 'plugin_share')
+                GROUP BY LOWER(target)
+                """,
+                clean,
+            ).fetchall()
+        for row in rows:
+            result[row["slug"]] = {
+                "opens": row["opens"] or 0,
+                "tg_clicks": row["tg_clicks"] or 0,
+                "shares": row["shares"] or 0,
+            }
+    except sqlite3.Error:
+        pass
+    return result
+
+
 async def track(request: web.Request) -> web.Response:
     if request.content_type != "application/json":
         raise web.HTTPUnsupportedMediaType()
@@ -163,8 +196,9 @@ async def track(request: web.Request) -> web.Response:
     event = data.get("event")
     if event not in ALLOWED_EVENTS:
         raise web.HTTPBadRequest()
+    target = data.get("target") or data.get("slug") or ""
     await asyncio.to_thread(
-        record, event, data.get("target", ""), data.get("source", "")
+        record, event, target, data.get("source", "")
     )
     return web.json_response({"ok": True})
 

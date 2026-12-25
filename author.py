@@ -54,21 +54,30 @@ def rules():
 
 def own_plugins(uid, username):
     import catalog_api
+    import metrics
     from core.catalog import find_user_plugins
 
     handle = username or (user_info(uid).get("username") or "")
-    for entry in find_user_plugins(uid, handle):
+    entries = list(find_user_plugins(uid, handle))
+    stats_map = metrics.stats_for_slugs(
+        [entry.get("slug", "") for entry in entries]
+    )
+    for entry in entries:
         loc = entry.get("ru") or entry.get("en") or {}
         fields = {
             k: plain((entry.get(k[-2:]) or {}).get(k[:-3])) for k in FIELDS
         }
         link = ((entry.get("channel_message") or {}).get("link")) or ""
+        slug = entry["slug"]
         yield dict(
-            slug=entry["slug"],
-            name=loc.get("name") or entry["slug"],
+            slug=slug,
+            name=loc.get("name") or slug,
             version=loc.get("version"),
-            cover=catalog_api.cover_for(entry["slug"], link),
+            cover=catalog_api.cover_for(slug, link),
             categories=categories_for(entry),
+            stats=stats_map.get(
+                slug.lower(), {"opens": 0, "tg_clicks": 0, "shares": 0}
+            ),
             **fields,
         )
 

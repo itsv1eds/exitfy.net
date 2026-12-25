@@ -12,8 +12,10 @@ import {
   DeleteBin,
   Edit,
   External,
+  Eye,
   FileCopy,
   Files,
+  Link,
   LogOut,
   Megaphone,
   MessageCircle,
@@ -227,6 +229,11 @@ export async function profilePage(root, user, initialProfile, onProfileChange) {
                   </div>
                   <small>${esc(p.slug)}</small>
                 </div>
+              </div>
+              <div class="pr-plugin-stats">
+                <span title="Открытий карточки">${ic(Eye, 14)}<strong>${p.stats?.opens ?? 0}</strong> открытий</span>
+                <span title="Переходов в Telegram">${ic(External, 14)}<strong>${p.stats?.tg_clicks ?? 0}</strong> переходов</span>
+                ${p.stats?.shares ? `<span title="Копирований ссылки">${ic(Link, 14)}<strong>${p.stats.shares}</strong></span>` : ""}
               </div>
               <div class="pr-card-actions">
                 <a class="pr-btn" href="/plugin/${encodeURIComponent(p.slug)}">${ic(External, 15)}Открыть</a>
