@@ -1,0 +1,57 @@
+{
+  "v": 1,
+  "name": "exteraPlugins",
+  "icon": {
+    "type": "res",
+    "value": "msg_plugins"
+  },
+  "color": "PURPLE",
+  "request": {
+    "method": "GET",
+    "url": "https://exitfy.net/api/admin/stats",
+    "headers": {
+      "Authorization": "Bearer {secret.api_key}"
+    }
+  },
+  "refresh": 300,
+  "secrets": [
+    "api_key"
+  ],
+  "text": "+{requests.pending_new} · ↑{requests.pending_update}",
+  "rules": [
+    {
+      "if": [
+        "requests.pending",
+        "=",
+        "0"
+      ],
+      "then": {
+        "color": "GREEN",
+        "text": "0"
+      }
+    },
+    {
+      "if": [
+        "requests.pending",
+        ">",
+        "0"
+      ],
+      "then": {
+        "color": "ORANGE_BRIGHT"
+      }
+    },
+    {
+      "if": [
+        "requests.pending",
+        ">",
+        "10"
+      ],
+      "then": {
+        "color": "RED"
+      }
+    }
+  ],
+  "tap": {
+    "open": "https://t.me/exteraPluginsRobot?startapp=admin"
+  }
+}

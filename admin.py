@@ -1,8 +1,10 @@
 import asyncio
 import hashlib
+import hmac
 import html
 import json
 import os
+import secrets
 from contextlib import closing
 from datetime import datetime, timezone
 
@@ -954,8 +956,294 @@ async def example_media(request):
     )
 
 
+def _api_keys_path():
+    return common.DATA / "private" / "admin_api_keys.json"
+
+
+def _load_api_keys() -> dict:
+    path = _api_keys_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("keys"), dict):
+            return data
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"keys": {}}
+
+
+def _save_api_keys(data: dict) -> None:
+    path = _api_keys_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(path)
+
+
+def _ensure_user_api_key(uid: int, username: str = "", role: str = "", rotate: bool = False) -> dict:
+    data = _load_api_keys()
+    keys = data["keys"]
+    suid = str(uid)
+    existing = keys.get(suid)
+    if not rotate and isinstance(existing, dict) and isinstance(existing.get("key"), str) and len(existing["key"]) >= 24:
+        if username and existing.get("username") != username:
+            existing["username"] = username
+            _save_api_keys(data)
+        return existing
+    now = datetime.now(timezone.utc).isoformat()
+    rec = {
+        "key": "exf_" + secrets.token_urlsafe(32),
+        "user_id": uid,
+        "username": username or (existing or {}).get("username") or "",
+        "role": role or (existing or {}).get("role") or "admin",
+        "created_at": now,
+        "last_used_at": "",
+        "uses": 0,
+        "last_ip": "",
+    }
+    keys[suid] = rec
+    _save_api_keys(data)
+    return rec
+
+
+def _revoke_user_api_key(uid: int) -> bool:
+    data = _load_api_keys()
+    if str(uid) in data["keys"]:
+        del data["keys"][str(uid)]
+        _save_api_keys(data)
+        return True
+    return False
+
+
+def _match_api_key(provided: str, peer_ip: str = "", record_use: bool = True):
+    if not provided:
+        return None
+    from bot.cache import get_admin_role
+
+    data = _load_api_keys()
+    for suid, rec in data["keys"].items():
+        stored = rec.get("key") if isinstance(rec, dict) else None
+        if not isinstance(stored, str):
+            continue
+        if hmac.compare_digest(provided, stored):
+            uid = int(suid) if suid.isdecimal() else 0
+            role = get_admin_role(uid) if uid else None
+            if role not in ("super", "admin"):
+                return None
+            if record_use:
+                rec["uses"] = int(rec.get("uses") or 0) + 1
+                rec["last_used_at"] = datetime.now(timezone.utc).isoformat()
+                if peer_ip:
+                    rec["last_ip"] = peer_ip
+                rec["role"] = role
+                _save_api_keys(data)
+            return {"user_id": uid, "username": rec.get("username") or "", "role": role}
+    return None
+
+
+def _extract_bearer(request) -> str:
+    auth = request.headers.get("Authorization") or ""
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return (
+        (request.headers.get("X-API-Key") or "").strip()
+        or (request.query.get("key") or "").strip()
+    )
+
+
+def _stats_payload() -> dict:
+    from collections import Counter
+
+    by_status = Counter()
+    by_type = Counter()
+    pending_by_type = Counter()
+    pending_appeal = 0
+    total_requests = 0
+    with closing(db("admin")) as conn:
+        for row in conn.execute("SELECT status, payload FROM requests_items"):
+            total_requests += 1
+            st = row["status"] or "unknown"
+            by_status[st] += 1
+            try:
+                entry = json.loads(row["payload"])
+            except (ValueError, TypeError):
+                continue
+            rtype = entry.get("type") or "unknown"
+            by_type[rtype] += 1
+            if st == "pending":
+                pending_by_type[rtype] += 1
+                if (entry.get("payload") or {}).get("is_appeal"):
+                    pending_appeal += 1
+        total_users = conn.execute("SELECT COUNT(*) FROM users_items").fetchone()[0]
+        banned_users = conn.execute(
+            "SELECT COUNT(*) FROM users_items WHERE banned=1"
+        ).fetchone()[0]
+        subs_count = conn.execute(
+            "SELECT COUNT(*) FROM subscriptions_items"
+        ).fetchone()[0]
+    with closing(db("catalog")) as conn:
+        plugins_total = conn.execute(
+            "SELECT COUNT(*) FROM plugins_items WHERE status='published'"
+        ).fetchone()[0]
+        icons_total = conn.execute(
+            "SELECT COUNT(*) FROM icons_items WHERE status='published'"
+        ).fetchone()[0]
+    m = metrics.summary(7)
+    return {
+        "requests": {
+            "total": total_requests,
+            "pending": by_status["pending"],
+            "pending_new": pending_by_type["new"],
+            "pending_update": pending_by_type["update"],
+            "pending_delete": pending_by_type["delete"],
+            "pending_appeal": pending_appeal,
+            "rework": by_status["rework"],
+            "scheduled": by_status["scheduled"],
+            "approved": by_status["approved"],
+            "published": by_status["published"],
+            "rejected": by_status["rejected"],
+            "error": by_status["error"],
+            "total_new": by_type["new"],
+            "total_update": by_type["update"],
+            "total_delete": by_type["delete"],
+        },
+        "catalog": {
+            "plugins": plugins_total,
+            "icons": icons_total,
+        },
+        "users": {
+            "total": total_users,
+            "banned": banned_users,
+            "subscriptions": subs_count,
+        },
+        "metrics_7d": {
+            "total": m["total"],
+            "last_24h": m["last_24h"],
+        },
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def admin_stats(request):
+    provided = _extract_bearer(request)
+    peer = request.headers.get("X-Real-IP") or request.remote or ""
+    owner = await asyncio.to_thread(_match_api_key, provided, peer, True)
+    authed = owner is not None
+    if not authed:
+        try:
+            require_admin(request, allow_moderator=True)
+            authed = True
+        except web.HTTPException:
+            pass
+    if not authed:
+        raise web.HTTPUnauthorized(text="Invalid or missing admin API key")
+    data = await asyncio.to_thread(_stats_payload)
+    return web.json_response(
+        data, headers={"Cache-Control": "private, no-store"}
+    )
+
+
+async def admin_api_key(request):
+    actor = require_admin(request, allow_moderator=True)
+    role = "admin" if request.get(LIMITED) else "super"
+    username = request.get(common.USERNAME) or ""
+    if request.method == "POST":
+        rec = await asyncio.to_thread(
+            _ensure_user_api_key, actor, username, role, True
+        )
+        try:
+            from bot.services.audit import add_audit_event
+
+            add_audit_event("admin.api_key_rotated", actor_id=actor, actor=username)
+        except Exception:
+            pass
+        return web.json_response(
+            {"key": rec["key"], "message": "Ваш личный API-ключ перевыпущен"},
+            headers={"Cache-Control": "private, no-store"},
+        )
+    rec = await asyncio.to_thread(
+        _ensure_user_api_key, actor, username, role, False
+    )
+    return web.json_response(
+        {
+            "key": rec["key"],
+            "uses": rec.get("uses") or 0,
+            "last_used_at": rec.get("last_used_at") or "",
+        },
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+async def admin_api_keys_registry(request):
+    actor = require_admin(request)
+    if request.method == "POST":
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest()
+        action = body.get("action")
+        if action == "identify":
+            probe = str(body.get("key") or "").strip()
+            match = await asyncio.to_thread(_match_api_key, probe, "", False)
+            if not match:
+                return web.json_response(
+                    {"found": False, "message": "Ключ не найден среди активных ключей админов"}
+                )
+            return web.json_response({"found": True, "owner": match})
+        if action == "revoke":
+            target_uid = body.get("user_id")
+            if not str(target_uid or "").isdecimal():
+                raise web.HTTPBadRequest()
+            removed = await asyncio.to_thread(_revoke_user_api_key, int(target_uid))
+            if removed:
+                try:
+                    from bot.services.audit import add_audit_event
+
+                    add_audit_event(
+                        "admin.api_key_revoked",
+                        actor_id=actor,
+                        details={"target_user_id": int(target_uid)},
+                    )
+                except Exception:
+                    pass
+            return web.json_response(
+                {"ok": removed, "message": "Ключ отозван" if removed else "Ключ не найден"}
+            )
+        raise web.HTTPBadRequest()
+
+    data = await asyncio.to_thread(_load_api_keys)
+    items = []
+    for suid, rec in data["keys"].items():
+        if not isinstance(rec, dict):
+            continue
+        k = str(rec.get("key") or "")
+        items.append(
+            {
+                "user_id": int(suid) if suid.isdecimal() else suid,
+                "username": rec.get("username") or "",
+                "role": rec.get("role") or "admin",
+                "prefix": (k[:10] + "…" + k[-4:]) if len(k) > 16 else "•••",
+                "created_at": rec.get("created_at") or "",
+                "last_used_at": rec.get("last_used_at") or "",
+                "uses": int(rec.get("uses") or 0),
+                "last_ip": rec.get("last_ip") or "",
+            }
+        )
+    items.sort(key=lambda x: x["last_used_at"] or x["created_at"], reverse=True)
+    return web.json_response(
+        {"items": items}, headers={"Cache-Control": "private, no-store"}
+    )
+
+
 def setup(app):
     app.router.add_get("/api/admin/overview", overview)
+    app.router.add_get("/api/admin/stats", admin_stats)
+    app.router.add_get("/api/admin/api-key", admin_api_key)
+    app.router.add_post("/api/admin/api-key", admin_api_key)
+    app.router.add_get("/api/admin/api-keys", admin_api_keys_registry)
+    app.router.add_post("/api/admin/api-keys", admin_api_keys_registry)
     app.router.add_get("/api/admin/templates", templates)
     app.router.add_get("/api/admin/req-cover/{req_id}", req_cover)
     app.router.add_get("/api/admin/media/{req_id}/{idx}", example_media)

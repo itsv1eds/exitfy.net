@@ -1191,17 +1191,28 @@ async function route() {
 }
 async function start() {
   const params = new URLSearchParams(location.hash.slice(1));
+  const searchParams = new URLSearchParams(location.search);
   const init = params.get("tgWebAppData");
+  let startParam = searchParams.get("tgWebAppStartParam") || "";
+  if (!startParam && init) {
+    startParam = new URLSearchParams(init).get("start_param") || "";
+  }
   state.lang = detectLang(init || "");
   syncStaticTexts();
   if (init) {
-    history.replaceState(null, "", "/");
+    history.replaceState(
+      null,
+      "",
+      startParam === "admin" ? "/#admin" : "/",
+    );
     attachTelegram(params, dlg, search);
     try {
       await api("/api/mini", { data: init });
     } catch {
       toast(tr("miniAuthFailed"));
     }
+  } else if (startParam === "admin") {
+    history.replaceState(null, "", "/#admin");
   }
   if (location.search.includes("login=failed"))
     toast(tr("loginFailed"));

@@ -450,6 +450,43 @@
   color: var(--accent);
   border-color: var(--accent-border);
 }
+.adm-apikey-box {
+  margin-bottom: 18px;
+}
+.adm-endpoint {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: var(--panel-sunken);
+  border: 1px solid var(--border);
+  color: var(--accent);
+}
+.adm-apikey-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.adm-apikey-row input {
+  flex: 1 1 240px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+.adm-keys-details {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.adm-keys-details summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--accent);
+}
+.adm-keys-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
 .adm-recent {
   margin-top: 6px;
 }

@@ -13,6 +13,7 @@ import {
   DeleteBin,
   Edit,
   External,
+  Eye,
   FileCopy,
   Files,
   Image as ImageIcon,
@@ -912,6 +913,37 @@ export async function admin(root, limited = false) {
               : ""
           }
 
+          <article class="adm-card-box adm-apikey-box">
+            <div class="adm-box-head">
+              <h2>${ic(Shield, 18)} Ваш личный API-ключ статистики</h2>
+              <code class="adm-endpoint">GET /api/admin/stats</code>
+            </div>
+            <small>Персональный ключ привязан к вашему аккаунту (<code>pending_new</code>, <code>pending_update</code>, всего заявок). При снятии прав ключ автоматически отключается.</small>
+            <div class="adm-apikey-row">
+              <input type="password" id="adm-api-key" readonly value="" placeholder="Нажмите «Показать» чтобы получить ваш ключ" aria-label="Личный API-ключ" />
+              <button type="button" id="adm-key-toggle">${ic(Eye, 15)}Показать</button>
+              <button type="button" id="adm-key-copy">${ic(FileCopy, 15)}Ключ</button>
+              <button type="button" id="adm-key-url">${ic(External, 15)}URL</button>
+              <button type="button" id="adm-key-pill">${ic(Puzzle, 15)}Скачать .pill</button>
+              <button type="button" id="adm-key-rotate" class="adm-btn-warn">${ic(Update, 15)}Сменить</button>
+            </div>
+            ${
+              !limited
+                ? `<details class="adm-keys-details" id="adm-keys-details">
+                    <summary>Выданные ключи админов и проверка слива</summary>
+                    <div class="adm-keys-body">
+                      <form id="adm-key-identify" class="adm-apikey-row">
+                        <input name="key" placeholder="Вставьте слитый ключ (exf_…), чтобы узнать владельца" required />
+                        <button type="submit">${ic(Search, 15)}Проверить</button>
+                      </form>
+                      <div id="adm-key-id-result"></div>
+                      <div id="adm-keys-list" class="adm-audit-list"><small>Нажмите, чтобы загрузить список…</small></div>
+                    </div>
+                  </details>`
+                : ""
+            }
+          </article>
+
           ${
             ov.recent_audit?.length
               ? `
@@ -987,6 +1019,155 @@ export async function admin(root, limited = false) {
               maintBtn.disabled = false;
             }
           };
+        }
+        const keyInput = body.querySelector("#adm-api-key");
+        if (keyInput) {
+          let cachedKey = "";
+          const ensureKey = async () => {
+            if (cachedKey) return cachedKey;
+            const res = await api("/api/admin/api-key");
+            cachedKey = res.key || "";
+            keyInput.value = cachedKey;
+            return cachedKey;
+          };
+          body.querySelector("#adm-key-toggle").onclick = async (ev) => {
+            const btn = ev.currentTarget;
+            try {
+              await ensureKey();
+              const showing = keyInput.type === "text";
+              keyInput.type = showing ? "password" : "text";
+              btn.innerHTML = ic(Eye, 15) + (showing ? "Показать" : "Скрыть");
+            } catch (err) {
+              toast(err.message);
+            }
+          };
+          body.querySelector("#adm-key-copy").onclick = async () => {
+            try {
+              const k = await ensureKey();
+              await navigator.clipboard.writeText(k);
+              toast("API-ключ скопирован");
+            } catch (err) {
+              toast(err.message);
+            }
+          };
+          body.querySelector("#adm-key-url").onclick = async () => {
+            try {
+              const k = await ensureKey();
+              const url = `${location.origin}/api/admin/stats?key=${encodeURIComponent(k)}`;
+              await navigator.clipboard.writeText(url);
+              toast("Ссылка с ключом скопирована");
+            } catch (err) {
+              toast(err.message);
+            }
+          };
+          body.querySelector("#adm-key-pill").onclick = () => {
+            const spec = {
+              v: 1,
+              name: "exteraPlugins",
+              icon: { type: "res", value: "msg_plugins" },
+              color: "PURPLE",
+              request: {
+                method: "GET",
+                url: `${location.origin}/api/admin/stats`,
+                headers: { Authorization: "Bearer {secret.api_key}" },
+              },
+              refresh: 300,
+              secrets: ["api_key"],
+              text: "+{requests.pending_new} · ↑{requests.pending_update}",
+              rules: [
+                { if: ["requests.pending", "=", "0"], then: { color: "GREEN", text: "0" } },
+                { if: ["requests.pending", ">", "0"], then: { color: "ORANGE_BRIGHT" } },
+                { if: ["requests.pending", ">", "10"], then: { color: "RED" } },
+              ],
+              tap: { open: "https://t.me/exteraPluginsRobot?startapp=admin" },
+            };
+            const blob = new Blob([JSON.stringify(spec, null, 2)], {
+              type: "application/json",
+            });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "exitfy-admin.pill";
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+            toast("Файл exitfy-admin.pill скачан");
+          };
+          body.querySelector("#adm-key-rotate").onclick = async (ev) => {
+            if (!confirm("Перевыпустить ваш личный API-ключ? Старый ключ сразу перестанет работать.")) return;
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            try {
+              const res = await api("/api/admin/api-key", { action: "rotate" });
+              cachedKey = res.key || "";
+              keyInput.value = cachedKey;
+              keyInput.type = "text";
+              body.querySelector("#adm-key-toggle").innerHTML = ic(Eye, 15) + "Скрыть";
+              toast(res.message || "API-ключ обновлён");
+            } catch (err) {
+              toast(err.message);
+            } finally {
+              btn.disabled = false;
+            }
+          };
+          const keysDetails = body.querySelector("#adm-keys-details");
+          if (keysDetails) {
+            const listEl = body.querySelector("#adm-keys-list");
+            const resEl = body.querySelector("#adm-key-id-result");
+            const loadRegistry = async () => {
+              try {
+                const reg = await api("/api/admin/api-keys");
+                listEl.innerHTML =
+                  (reg.items || [])
+                    .map(
+                      (k) => `
+                  <div class="adm-audit-row">
+                    <div>
+                      <strong>${tgUser(k.username, k.user_id)}</strong>
+                      ${pill(k.role === "super" ? "Суперадмин" : "Админ", k.role === "super" ? "accent" : "muted")}
+                      <code class="adm-hash">${e(k.prefix)}</code>
+                    </div>
+                    <small>Запросов: ${e(k.uses)}${k.last_used_at ? " · Посл.: " + date(k.last_used_at) : ""}${k.last_ip ? " · IP " + e(k.last_ip) : ""}</small>
+                    <button type="button" class="adm-btn-bad" data-revoke-uid="${e(k.user_id)}">${ic(DeleteBin, 14)}Отозвать</button>
+                  </div>`,
+                    )
+                    .join("") || "<small>Ключи ещё не выдавались.</small>";
+                listEl.querySelectorAll("[data-revoke-uid]").forEach((b) => {
+                  b.onclick = async () => {
+                    if (!confirm("Отозвать ключ у ID " + b.dataset.revokeUid + "?")) return;
+                    try {
+                      const r = await api("/api/admin/api-keys", {
+                        action: "revoke",
+                        user_id: b.dataset.revokeUid,
+                      });
+                      toast(r.message);
+                      await loadRegistry();
+                    } catch (err) {
+                      toast(err.message);
+                    }
+                  };
+                });
+              } catch (err) {
+                listEl.innerHTML = `<small>${e(err.message)}</small>`;
+              }
+            };
+            keysDetails.addEventListener("toggle", () => {
+              if (keysDetails.open) loadRegistry();
+            });
+            body.querySelector("#adm-key-identify").onsubmit = async (ev) => {
+              ev.preventDefault();
+              const probe = new FormData(ev.target).get("key");
+              try {
+                const r = await api("/api/admin/api-keys", {
+                  action: "identify",
+                  key: probe,
+                });
+                resEl.innerHTML = r.found
+                  ? `<div class="adm-bl-reason">Ключ принадлежит: ${tgUser(r.owner.username, r.owner.user_id)} (${e(r.owner.role)})</div>`
+                  : `<small>${e(r.message)}</small>`;
+              } catch (err) {
+                toast(err.message);
+              }
+            };
+          }
         }
         return;
       }
