@@ -15,6 +15,7 @@ import {
   External,
   FileCopy,
   Files,
+  Image as ImageIcon,
   Megaphone,
   Plus,
   Prohibited,
@@ -207,6 +208,7 @@ function queuePreviewCard(x, i) {
           <span class="adm-vote-yes">${ic(ThumbUp, 13)}${yes}</span>
           <span class="adm-vote-no">${ic(ThumbDown, 13)}${no}</span>
           ${totalVotes ? `<span class="adm-vtrack"><i style="width:${yesPct}%"></i></span>` : ""}
+          ${(x.examples || []).length ? `<span class="adm-media-badge" title="Приложены примеры">${ic(ImageIcon, 13)}${x.examples.length}</span>` : ""}
         </div>
         <span class="adm-open-hint">Открыть ${ic(ChevronRight, 15)}</span>
       </div>
@@ -435,6 +437,18 @@ export async function admin(root, limited = false) {
           </div>
           <div class="adm-modal-body adm-split">
             <div class="adm-col-main">
+              ${
+                (item.examples || []).length
+                  ? `<div class="adm-block"><h4>Примеры работы (${item.examples.length})</h4><div class="adm-media-grid">${item.examples
+                      .map((ex) => {
+                        const url = `/api/admin/media/${encodeURIComponent(item.id)}/${ex.idx}`;
+                        return ex.type === "video"
+                          ? `<video class="adm-media-item" src="${url}" controls playsinline muted preload="metadata"></video>`
+                          : `<a class="adm-media-link" href="${url}" target="_blank" rel="noopener"><img class="adm-media-item" src="${url}" alt="Пример работы" loading="lazy" /></a>`;
+                      })
+                      .join("")}</div></div>`
+                  : ""
+              }
               ${item.description_ru || item.description ? '<div class="adm-block"><h4>Описание</h4><p>' + e(item.description_ru || item.description) + "</p></div>" : ""}
               ${item.usage_ru ? '<div class="adm-block"><h4>Использование</h4><p>' + e(item.usage_ru) + "</p></div>" : ""}
               ${item.changelog ? '<div class="adm-block"><h4>Список изменений</h4><p>' + e(item.changelog) + "</p></div>" : ""}
@@ -1150,7 +1164,7 @@ export async function admin(root, limited = false) {
     if (!btn) return;
     section = btn.dataset.tab;
     q = "";
-    filter = "";
+    filter = section === "queue" ? "pending" : "";
     page = 0;
     load();
   };

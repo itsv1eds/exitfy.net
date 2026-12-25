@@ -59,6 +59,12 @@ def project(section, key, item, actor):
     payload = item.get("payload") or {}
     plugin = payload.get("plugin") or payload.get("icon") or {}
     votes = payload.get("moderation_votes") or {}
+    media_raw = payload.get("comment_media") or []
+    examples = [
+        {"idx": i, "type": m.get("type") or "photo"}
+        for i, m in enumerate(media_raw)
+        if isinstance(m, dict) and m.get("file_id")
+    ]
     slug = (
         payload.get("update_slug")
         or payload.get("delete_slug")
@@ -81,6 +87,7 @@ def project(section, key, item, actor):
         | pick(plugin, "name", "version", "description", "sha256")
         | {
             "cover": catalog_api.cover_for(slug),
+            "examples": examples,
             "votes": [
                 pick(v, "vote", "reason") | {"mine": str(actor) == k}
                 for k, v in votes.items()
@@ -791,9 +798,75 @@ async def templates(request):
     return web.json_response(result, headers={"Cache-Control": "private, no-store"})
 
 
+_media_cache = {}
+
+
+async def example_media(request):
+    require_admin(request, allow_moderator=True)
+    req_id = request.match_info["req_id"]
+    idx_raw = request.match_info["idx"]
+    if not idx_raw.isdecimal():
+        raise web.HTTPBadRequest()
+    idx = int(idx_raw)
+    cache_key = (req_id, idx)
+    if cache_key in _media_cache:
+        ctype, raw = _media_cache[cache_key]
+        return web.Response(
+            body=raw,
+            content_type=ctype,
+            headers={"Cache-Control": "private, max-age=1800"},
+        )
+    with closing(db("admin")) as conn:
+        row = conn.execute(
+            "SELECT payload FROM requests_items WHERE request_id=?", (req_id,)
+        ).fetchone()
+    if not row:
+        raise web.HTTPNotFound()
+    entry = json.loads(row[0])
+    media = (entry.get("payload") or {}).get("comment_media") or []
+    if idx < 0 or idx >= len(media) or not isinstance(media[idx], dict):
+        raise web.HTTPNotFound()
+    file_id = media[idx].get("file_id")
+    kind = media[idx].get("type") or "photo"
+    if not file_id:
+        raise web.HTTPNotFound()
+    bot = bot_instance()
+    if not bot:
+        raise web.HTTPNotFound()
+    try:
+        tg_file = await bot.get_file(file_id)
+        if not tg_file or not tg_file.file_path or (tg_file.file_size and tg_file.file_size > 20 * 1024 * 1024):
+            raise web.HTTPNotFound()
+        buf = await bot.download_file(tg_file.file_path)
+        raw = buf.read() if hasattr(buf, "read") else bytes(buf)
+    except web.HTTPException:
+        raise
+    except Exception:
+        raise web.HTTPNotFound() from None
+    ext = (tg_file.file_path.rsplit(".", 1)[-1] if "." in tg_file.file_path else "").lower()
+    if kind == "video" or ext == "mp4":
+        ctype = "video/mp4"
+    elif ext == "png":
+        ctype = "image/png"
+    elif ext == "webp":
+        ctype = "image/webp"
+    else:
+        ctype = "image/jpeg"
+    if len(raw) <= 8 * 1024 * 1024:
+        _media_cache[cache_key] = (ctype, raw)
+        if len(_media_cache) > 32:
+            _media_cache.pop(next(iter(_media_cache)))
+    return web.Response(
+        body=raw,
+        content_type=ctype,
+        headers={"Cache-Control": "private, max-age=1800"},
+    )
+
+
 def setup(app):
     app.router.add_get("/api/admin/overview", overview)
     app.router.add_get("/api/admin/templates", templates)
+    app.router.add_get("/api/admin/media/{req_id}/{idx}", example_media)
     app.router.add_get("/api/admin/blocklist", blocklist)
     app.router.add_post("/api/admin/blocklist", blocklist)
     app.router.add_post("/api/admin/backup", trigger_backup)

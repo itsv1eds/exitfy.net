@@ -262,7 +262,7 @@ const STRINGS = {
     viewList: "List",
     navCatalog: "Catalog",
     navSubs: "Subscriptions",
-    navAuthor: "My submissions",
+    navAuthor: "Requests",
     navMod: "Moderation",
     navAdmin: "Admin",
     navSearch: "Search",

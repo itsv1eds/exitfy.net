@@ -184,7 +184,7 @@ body {
     backdrop-filter: blur(18px);
     border: 1px solid var(--border);
     border-radius: 999px;
-    padding: 4px 6px;
+    padding: 4px;
     gap: 4px;
     box-shadow: 0 8px 28px rgb(0 0 0 / 28%);
   }
@@ -390,9 +390,12 @@ nav a.active:after,
   top: 45%;
 }
 .slide .cover img.original {
-  height: 47%;
-  width: 61%;
-  object-fit: contain;
+  width: 52%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 22%;
+  filter: none;
 }
 .slide .open {
   color: white;
@@ -878,7 +881,7 @@ dialog select {
   text-shadow: 0 2px 9px #1f0b2f6b;
 }
 .slide img.original {
-  border-radius: 24%;
+  border-radius: 22%;
 }
 body:has(dialog[open]) {
   overflow: hidden;
@@ -1397,6 +1400,9 @@ dialog.plugin-info .close:hover,
     font-size: 11px;
     font-weight: 540;
     line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--muted);
     height: 54px;
   }

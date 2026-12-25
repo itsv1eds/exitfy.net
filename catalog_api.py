@@ -393,14 +393,96 @@ async def catalog(request):
             if kind == "plugin" and ("all" in subscribed or i["slug"] in subscribed)
         ]
     if words:
+        ru_to_en = str.maketrans(
+            "йцукенгшщзхъфывапролджэячсмитьбюё",
+            "qwertyuiop[]asdfghjkl;'zxcvbnm,.`",
+        )
+        en_to_ru = str.maketrans(
+            "qwertyuiop[]asdfghjkl;'zxcvbnm,.`",
+            "йцукенгшщзхъфывапролджэячсмитьбюё",
+        )
 
-        def matches(i):
-            haystack = " ".join(
-                i[k] for k in ("name", "author", "slug", "description")
+        def _dl_dist(a: str, b: str, limit: int) -> int:
+            if abs(len(a) - len(b)) > limit:
+                return limit + 1
+            if a == b:
+                return 0
+            la, lb = len(a), len(b)
+            d = [[0] * (lb + 1) for _ in range(la + 1)]
+            for i in range(la + 1):
+                d[i][0] = i
+            for j in range(lb + 1):
+                d[0][j] = j
+            for i in range(1, la + 1):
+                row_min = limit + 1
+                for j in range(1, lb + 1):
+                    cost = 0 if a[i - 1] == b[j - 1] else 1
+                    val = min(
+                        d[i - 1][j] + 1,
+                        d[i][j - 1] + 1,
+                        d[i - 1][j - 1] + cost,
+                    )
+                    if (
+                        i > 1
+                        and j > 1
+                        and a[i - 1] == b[j - 2]
+                        and a[i - 2] == b[j - 1]
+                    ):
+                        val = min(val, d[i - 2][j - 2] + 1)
+                    d[i][j] = val
+                    if val < row_min:
+                        row_min = val
+                if row_min > limit:
+                    return limit + 1
+            return d[la][lb]
+
+        def _word_score(word: str, title_hay: str, full_hay: str, tokens: list[str]) -> int:
+            variants = {word}
+            t1 = word.translate(ru_to_en)
+            t2 = word.translate(en_to_ru)
+            if t1 != word:
+                variants.add(t1)
+            if t2 != word:
+                variants.add(t2)
+            for v in variants:
+                if v in title_hay:
+                    return 0
+            for v in variants:
+                if v in full_hay:
+                    return 1
+            for v in variants:
+                if len(v) < 3:
+                    continue
+                lim = 1 if len(v) <= 5 else 2
+                for tok in tokens:
+                    if len(tok) < 2:
+                        continue
+                    if _dl_dist(v, tok, lim) <= lim:
+                        return 2
+                    if len(tok) > len(v) and _dl_dist(v, tok[: len(v)], 1) <= 1:
+                        return 2
+            return -1
+
+        scored = []
+        for idx, it in enumerate(items):
+            title_hay = f"{it['name']} {it['slug']}".casefold()
+            full_hay = " ".join(
+                it[k] for k in ("name", "author", "slug", "description", "usage")
             ).casefold()
-            return all(word in haystack for word in words)
-
-        items = [i for i in items if matches(i)]
+            tokens = re.findall(r"[a-zа-яё0-9]+", full_hay)
+            total_score = 0
+            ok = True
+            for w in words:
+                s = _word_score(w, title_hay, full_hay, tokens)
+                if s < 0:
+                    ok = False
+                    break
+                total_score += s
+            if ok:
+                scored.append((total_score, idx, it))
+        if sort == "new":
+            scored.sort(key=lambda x: (x[0], x[1]))
+        items = [x[2] for x in scored]
     facets = Counter(key for item in items for key in item["categories"])
     if category and category != "all":
         items = [i for i in items if category in i["categories"]]
