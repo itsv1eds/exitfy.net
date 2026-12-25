@@ -22,7 +22,7 @@ const ver = (item) => (item.version ? " · " + esc(item.version) : "");
 const btn = (label, action, index = "", primary = false) =>
   `<button type="button" class="${primary ? "au-primary" : ""}" data-action="${action}" data-index="${index}">${label}</button>`;
 
-export async function author(root, mode = "list") {
+export async function author(root, mode = "list", targetIndex = null) {
   const el = document.createElement("section");
   el.className = "au-panel";
   root.replaceChildren(el);
@@ -197,5 +197,12 @@ export async function author(root, mode = "list") {
     }
   };
   if (mode === "new") data.accepted ? form("new", {}) : await gate();
-  else list();
+  else if (
+    ["update", "delete", "edit", "appeal"].includes(mode) &&
+    targetIndex != null
+  ) {
+    const src =
+      mode === "edit" || mode === "appeal" ? data.requests : data.plugins;
+    form(mode, src[targetIndex] || {});
+  } else list();
 }

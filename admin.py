@@ -2,10 +2,12 @@ import asyncio
 import hashlib
 import html
 import json
+import os
 from contextlib import closing
 from datetime import datetime, timezone
 
 from aiohttp import web
+import common
 from common import LIMITED, bot_instance, db, live, require_admin
 from core.categories import CATEGORY_KEYS, categories_for, normalize_categories
 
@@ -491,7 +493,194 @@ async def preferences(request):
     )
 
 
+def _overview_data(actor, limited=False):
+    from collections import Counter
+
+    from core.storage import load_config
+
+    cfg = load_config()
+    queue_counts = Counter()
+    with closing(db("admin")) as conn:
+        for row in conn.execute("SELECT status, COUNT(*) AS cnt FROM requests_items GROUP BY status"):
+            queue_counts[row["status"] or "unknown"] = row["cnt"]
+        total_users = conn.execute("SELECT COUNT(*) FROM users_items").fetchone()[0]
+        banned_users = 0
+        broadcast_on = 0
+        for row in conn.execute("SELECT payload FROM users_items"):
+            try:
+                u = json.loads(row["payload"])
+            except (ValueError, TypeError):
+                continue
+            if u.get("banned"):
+                banned_users += 1
+            if u.get("broadcast_enabled", True):
+                broadcast_on += 1
+        subs_count = conn.execute("SELECT COUNT(*) FROM subscriptions_items").fetchone()[0]
+    with closing(db("catalog")) as conn:
+        plugins_total = conn.execute(
+            "SELECT COUNT(*) FROM plugins_items WHERE status='published'"
+        ).fetchone()[0]
+        icons_total = conn.execute(
+            "SELECT COUNT(*) FROM icons_items WHERE status='published'"
+        ).fetchone()[0]
+    recent_audit = []
+    if not limited:
+        try:
+            with closing(db("audit")) as conn:
+                for row in conn.execute(
+                    "SELECT payload FROM events ORDER BY id DESC LIMIT 6"
+                ):
+                    try:
+                        ev = json.loads(row["payload"])
+                    except (ValueError, TypeError):
+                        continue
+                    recent_audit.append(
+                        {
+                            "created_at": ev.get("timestamp") or ev.get("created_at") or "",
+                            "event": ev.get("event") or "",
+                            "actor": ev.get("actor") or "",
+                            "actor_id": ev.get("actor_id"),
+                            "request_id": ev.get("request_id") or "",
+                        }
+                    )
+        except Exception:
+            pass
+    backup_cfg = cfg.get("backup") if isinstance(cfg.get("backup"), dict) else {}
+    maint_cfg = cfg.get("maintenance") if isinstance(cfg.get("maintenance"), dict) else {}
+    blocklist = cfg.get("plugin_blocklist") if isinstance(cfg.get("plugin_blocklist"), list) else []
+    return {
+        "writable": bool(common.bot and os.getenv("WEB_WRITE") == "1"),
+        "limited": limited,
+        "queue": {
+            "pending": queue_counts["pending"],
+            "rework": queue_counts["rework"],
+            "approved": queue_counts["approved"],
+            "scheduled": queue_counts["scheduled"],
+            "rejected": queue_counts["rejected"],
+            "published": queue_counts["published"],
+            "error": queue_counts["error"],
+            "total": sum(queue_counts.values()),
+        },
+        "catalog": {"plugins": plugins_total, "icons": icons_total},
+        "users": {
+            "total": total_users,
+            "banned": banned_users,
+            "broadcast": broadcast_on,
+            "subscriptions": subs_count,
+        },
+        "backup": {
+            "auto_enabled": bool(backup_cfg.get("auto_enabled")),
+            "interval_hours": backup_cfg.get("interval_hours", 12),
+            "last_run": backup_cfg.get("last_run"),
+            "recipients_count": len(backup_cfg.get("recipients") or []),
+        },
+        "maintenance": {
+            "enabled": bool(maint_cfg.get("enabled")),
+            "message": str(maint_cfg.get("message") or ""),
+        },
+        "blocklist_count": len(blocklist),
+        "recent_audit": recent_audit,
+    }
+
+
+async def overview(request):
+    actor = require_admin(request, allow_moderator=True)
+    limited = bool(request.get(LIMITED))
+    data = await asyncio.to_thread(_overview_data, actor, limited)
+    return web.json_response(data, headers={"Cache-Control": "private, no-store"})
+
+
+async def blocklist(request):
+    actor = require_admin(request, allow_moderator=False)
+    from bot.services.audit import add_audit_event
+    from core.storage import flush_all, load_config, save_config
+
+    cfg = load_config()
+    items = [
+        str(x).strip().lower()
+        for x in (cfg.get("plugin_blocklist") or [])
+        if str(x).strip()
+    ]
+    if request.method == "POST":
+        live()
+        data = await request.json()
+        slug = field(data, "slug", 120).lower()
+        mode = data.get("action")
+        if not slug or mode not in ("add", "remove"):
+            raise web.HTTPBadRequest()
+        if mode == "add" and slug not in items:
+            items.append(slug)
+        elif mode == "remove":
+            items = [x for x in items if x != slug]
+        cfg["plugin_blocklist"] = items
+        save_config(cfg)
+        await flush_all()
+        add_audit_event(
+            f"admin.blocklist.{mode}",
+            actor_id=actor,
+            details={"slug": slug},
+        )
+    return web.json_response(
+        {
+            "writable": bool(common.bot and os.getenv("WEB_WRITE") == "1"),
+            "items": sorted(items),
+        },
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+async def trigger_backup(request):
+    actor = require_admin(request, allow_moderator=False)
+    bot = bot_instance()
+    from bot.services.audit import add_audit_event
+    from bot.services.backup import send_backup
+
+    error = await send_backup(bot, actor)
+    add_audit_event(
+        "backup.manual.web",
+        actor_id=actor,
+        details={"ok": error is None, "error": error or ""},
+    )
+    if error:
+        raise web.HTTPBadGateway(text=str(error))
+    return web.json_response({"message": "Бэкап отправлен в Telegram"})
+
+
+async def toggle_maintenance(request):
+    actor = require_admin(request, allow_moderator=False)
+    live()
+    data = await request.json()
+    enabled = data.get("enabled")
+    if type(enabled) is not bool:
+        raise web.HTTPBadRequest()
+    from bot.services.audit import add_audit_event
+    from core.storage import flush_all, load_config, save_config
+
+    cfg = load_config()
+    maint = dict(cfg.get("maintenance") or {})
+    maint["enabled"] = enabled
+    cfg["maintenance"] = maint
+    save_config(cfg)
+    await flush_all()
+    add_audit_event(
+        "admin.maintenance_toggled",
+        actor_id=actor,
+        details={"enabled": enabled},
+    )
+    return web.json_response(
+        {
+            "enabled": enabled,
+            "message": "Режим обслуживания включён" if enabled else "Режим обслуживания выключен",
+        }
+    )
+
+
 def setup(app):
+    app.router.add_get("/api/admin/overview", overview)
+    app.router.add_get("/api/admin/blocklist", blocklist)
+    app.router.add_post("/api/admin/blocklist", blocklist)
+    app.router.add_post("/api/admin/backup", trigger_backup)
+    app.router.add_post("/api/admin/maintenance", toggle_maintenance)
     app.router.add_get("/api/admin/preferences", preferences)
     app.router.add_post("/api/admin/preferences", preferences)
     app[TASKS] = set()

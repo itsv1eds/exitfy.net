@@ -51,6 +51,7 @@ import { api, esc, toast } from "./utils.js";
 import { groups } from "./groups.js";
 import { author } from "./author.js";
 import { admin } from "./admin.js";
+import { profilePage } from "./profile.js";
 const $ = (s) => document.querySelector(s);
 const icon = ([unit, paths], size = 19) =>
   '<svg aria-hidden="true" fill="currentColor" width="' +
@@ -424,47 +425,7 @@ function account() {
     };
     return;
   }
-  modal(
-    "<h2>" +
-      esc(tr("profileTitle")) +
-      "</h2><p>Telegram ID " +
-      esc(user.user) +
-      "</p><label>" +
-      esc(tr("botLang")) +
-      ' <select id="lang"><option value="ru">Русский</option><option value="en">English</option><option value="ua">Українська</option><option value="zh">中文</option></select></label><p><label><input id="mail" type="checkbox"> ' +
-      esc(tr("broadcastLabel")) +
-      '</label></p><p><label><input id="all" type="checkbox"> ' +
-      esc(tr("followAllLabel")) +
-      '</label></p><p><a href="#groups" id="joinly">' +
-      esc(tr("joinlyLink")) +
-      '</a></p><button class="plain" id="logout">' +
-      icon(LogOut) +
-      " " +
-      esc(tr("logout")) +
-      "</button>",
-  );
-  $("#joinly").onclick = () => dlg.close();
-  $("#lang").value = profile.language;
-  $("#mail").checked = profile.broadcast;
-  $("#all").checked = subscribed("all");
-  $("#all").onchange = () => follow("all");
-  $("#lang").onchange = $("#mail").onchange = async () => {
-    try {
-      profile = await api("/api/settings", {
-        language: $("#lang").value,
-        broadcast: $("#mail").checked,
-      });
-      toast(tr("settingsSaved"));
-    } catch (e) {
-      account();
-      toast(e.message);
-    }
-  };
-  $("#logout").onclick = async () => {
-    await api("/api/logout", {});
-    location.replace("/");
-    location.reload();
-  };
+  location.hash = "profile";
 }
 async function follow(slug) {
   if (!user.user || user.staging) return login();
@@ -1153,7 +1114,11 @@ async function route() {
         : tr("subtitle");
       await Promise.all([load(), !state.subscribed && showFeed(feed)]);
       window.scrollTo(0, 0);
-    } else if (page === "groups") await groups(root);
+    } else if (page === "profile")
+      await profilePage(root, user, profile, (updated) => {
+        profile = updated;
+      });
+    else if (page === "groups") await groups(root);
     else if (page === "admin" && user.admin) await admin(root, user.moderator);
     else if (["author", "new"].includes(page))
       await author(root, page === "new" ? "new" : "list");

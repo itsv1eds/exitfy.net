@@ -1,9 +1,11 @@
 import { api, esc, toast } from "./utils.js";
 
 const tabs = {
+  overview: "Обзор",
   queue: "Заявки",
-  users: "Пользователи",
   catalog: "Каталог",
+  users: "Пользователи",
+  blocklist: "Чёрный список",
   poster: "Постинг",
   broadcast: "Рассылки",
   audit: "Журнал",
@@ -109,7 +111,8 @@ function card(section, x, i, data) {
             )
           : "") +
         (write &&
-        !data.limited && x.decision &&
+        !data.limited &&
+        x.decision &&
         ["pending", "error", "rework", "approved", "scheduled"].includes(
           x.status,
         )
@@ -236,27 +239,233 @@ function composer(section, data) {
 
 export async function admin(root, limited = false) {
   root.innerHTML =
-    '<section class="ad-panel"><h1>Управление</h1><div class="ad-tabs"></div><div class="ad-body"></div></section>';
+    '<section class="ad-panel"><div class="ad-head"><h1>Управление</h1><span class="ad-mode"></span></div><div class="ad-tabs"></div><div class="ad-body"></div></section>';
   if (limited) root.querySelector("h1").textContent = "Модерация";
   const nav = root.querySelector(".ad-tabs"),
-    body = root.querySelector(".ad-body");
-  let section = "queue",
+    body = root.querySelector(".ad-body"),
+    modeBadge = root.querySelector(".ad-mode");
+  let section = "overview",
     q = "",
-    filter = "pending",
+    filter = "",
     page = 0,
-    seq = 0;
+    seq = 0,
+    pendingCount = 0;
+
+  function renderTabs() {
+    const allowed = limited
+      ? {
+          overview: tabs.overview,
+          queue: tabs.queue,
+          preferences: tabs.preferences,
+        }
+      : tabs;
+    nav.innerHTML = Object.entries(allowed)
+      .map(([k, v]) => {
+        const badge =
+          k === "queue" && pendingCount > 0
+            ? ` <span class="ad-badge">${pendingCount}</span>`
+            : "";
+        return `<button type="button" data-tab="${k}" aria-pressed="${section === k}">${v}${badge}</button>`;
+      })
+      .join("");
+  }
+
   async function load() {
     const n = ++seq;
-    nav.innerHTML = Object.entries(
-      limited ? { queue: tabs.queue, preferences: tabs.preferences } : tabs,
-    )
-      .map(
-        ([k, v]) =>
-          `<button data-tab="${k}" aria-pressed="${section === k}">${v}</button>`,
-      )
-      .join("");
-    body.textContent = "Загрузка…";
+    renderTabs();
+    body.innerHTML = '<div class="ad-loading">Загрузка…</div>';
     try {
+      if (section === "overview") {
+        const ov = await api("/api/admin/overview");
+        if (n !== seq) return;
+        pendingCount = ov.queue.pending || 0;
+        renderTabs();
+        modeBadge.textContent = ov.writable ? "Живой бот" : "Только чтение";
+        modeBadge.className = "ad-mode " + (ov.writable ? "live" : "ro");
+        body.onchange = null;
+        body.onsubmit = null;
+        body.innerHTML = `
+          <div class="ad-kpis">
+            <button type="button" class="ad-kpi ${ov.queue.pending ? "accent" : ""}" data-go="queue" data-filter="${ov.queue.pending ? "pending" : ""}">
+              <strong>${e(ov.queue.pending)}</strong>
+              <span>На проверке</span>
+              <small>Всего заявок: ${e(ov.queue.total)}</small>
+            </button>
+            <button type="button" class="ad-kpi" data-go="queue" data-filter="scheduled">
+              <strong>${e(ov.queue.scheduled + ov.queue.rework)}</strong>
+              <span>Отложенные и доработка</span>
+              <small>Заплан.: ${e(ov.queue.scheduled)} · Дораб.: ${e(ov.queue.rework)}</small>
+            </button>
+            <button type="button" class="ad-kpi" data-go="${limited ? "overview" : "catalog"}">
+              <strong>${e(ov.catalog.plugins)}</strong>
+              <span>Плагины в каталоге</span>
+              <small>Иконпаков: ${e(ov.catalog.icons)}</small>
+            </button>
+            <button type="button" class="ad-kpi" data-go="${limited ? "overview" : "users"}">
+              <strong>${e(ov.users.total)}</strong>
+              <span>Пользователи</span>
+              <small>Банов: ${e(ov.users.banned)} · Подписок: ${e(ov.users.subscriptions)}</small>
+            </button>
+          </div>
+
+          ${
+            !limited
+              ? `
+          <div class="ad-actions-bar">
+            <article class="ad-action-card">
+              <h3>Резервное копирование</h3>
+              <small>${ov.backup.auto_enabled ? "Автобэкап каждые " + e(ov.backup.interval_hours) + " ч" : "Автобэкап выключен"}${ov.backup.last_run ? " · Последний: " + date(ov.backup.last_run) : ""}</small>
+              <button type="button" id="ad-backup-now" ${ov.writable ? "" : "disabled"}>Отправить бэкап в Telegram</button>
+            </article>
+            <article class="ad-action-card">
+              <h3>Режим обслуживания</h3>
+              <small>${ov.maintenance.enabled ? "Бот сейчас в режиме обслуживания" : "Бот работает в штатном режиме"}</small>
+              <button type="button" id="ad-maint-toggle" ${ov.writable ? "" : "disabled"}>${ov.maintenance.enabled ? "Выключить обслуживание" : "Включить обслуживание"}</button>
+            </article>
+            <article class="ad-action-card">
+              <h3>Чёрный список плагинов</h3>
+              <small>Заблокировано записей: ${e(ov.blocklist_count)}</small>
+              <button type="button" data-go="blocklist">Открыть список</button>
+            </article>
+          </div>`
+              : ""
+          }
+
+          ${
+            ov.recent_audit?.length
+              ? `
+          <div class="ad-recent">
+            <div class="ad-recent-head">
+              <h2>Последние события</h2>
+              <button type="button" data-go="audit">Весь журнал</button>
+            </div>
+            <div class="ad-audit-list">
+              ${ov.recent_audit
+                .map(
+                  (ev) => `
+                <div class="ad-audit-row">
+                  <strong>${e(ev.event)}</strong>
+                  <span>${e(ev.actor || ev.actor_id || "")}${ev.request_id ? " · " + e(ev.request_id) : ""}</span>
+                  <small>${date(ev.created_at)}</small>
+                </div>`,
+                )
+                .join("")}
+            </div>
+          </div>`
+              : ""
+          }
+        `;
+        body.querySelectorAll("[data-go]").forEach((b) => {
+          b.onclick = () => {
+            const target = b.dataset.go;
+            if (target === "overview") return;
+            section = target;
+            q = "";
+            page = 0;
+            filter = b.dataset.filter ?? "";
+            load();
+          };
+        });
+        const backupBtn = body.querySelector("#ad-backup-now");
+        if (backupBtn) {
+          backupBtn.onclick = async () => {
+            backupBtn.disabled = true;
+            backupBtn.textContent = "Собираем бэкап…";
+            try {
+              const res = await api("/api/admin/backup", {});
+              toast(res.message);
+            } catch (err) {
+              toast(err.message);
+            } finally {
+              backupBtn.disabled = false;
+              backupBtn.textContent = "Отправить бэкап в Telegram";
+            }
+          };
+        }
+        const maintBtn = body.querySelector("#ad-maint-toggle");
+        if (maintBtn) {
+          maintBtn.onclick = async () => {
+            const next = !ov.maintenance.enabled;
+            if (
+              !confirm(
+                next
+                  ? "Включить режим обслуживания в боте?"
+                  : "Выключить режим обслуживания?",
+              )
+            )
+              return;
+            maintBtn.disabled = true;
+            try {
+              const res = await api("/api/admin/maintenance", {
+                enabled: next,
+              });
+              toast(res.message);
+              await load();
+            } catch (err) {
+              toast(err.message);
+              maintBtn.disabled = false;
+            }
+          };
+        }
+        return;
+      }
+
+      if (section === "blocklist") {
+        const bl = await api("/api/admin/blocklist");
+        if (n !== seq) return;
+        body.onchange = null;
+        body.innerHTML = `
+          ${
+            bl.writable
+              ? form(
+                  "bl-add",
+                  '<input name="slug" placeholder="Slug или название плагина" maxlength="120" required><button>Добавить в чёрный список</button>',
+                )
+              : ""
+          }
+          <div class="ad-list">
+            ${
+              bl.items
+                .map(
+                  (slug) => `
+              <article class="ad-bl-item">
+                <strong>${e(slug)}</strong>
+                ${bl.writable ? `<button type="button" data-bl-remove="${e(slug)}">Удалить</button>` : ""}
+              </article>`,
+                )
+                .join("") || "<article><p>Чёрный список пуст</p></article>"
+            }
+          </div>`;
+        body.onsubmit = async (ev) => {
+          ev.preventDefault();
+          const slug = new FormData(ev.target).get("slug");
+          try {
+            await api("/api/admin/blocklist", { slug, action: "add" });
+            toast("Добавлено в чёрный список");
+            await load();
+          } catch (err) {
+            toast(err.message);
+          }
+        };
+        body.querySelectorAll("[data-bl-remove]").forEach((b) => {
+          b.onclick = async () => {
+            if (!confirm("Удалить «" + b.dataset.blRemove + "» из чёрного списка?"))
+              return;
+            try {
+              await api("/api/admin/blocklist", {
+                slug: b.dataset.blRemove,
+                action: "remove",
+              });
+              toast("Удалено из чёрного списка");
+              await load();
+            } catch (err) {
+              toast(err.message);
+            }
+          };
+        });
+        return;
+      }
+
       const data = await api(
         "/api/admin/" +
           section +
@@ -265,6 +474,7 @@ export async function admin(root, limited = false) {
       );
       if (n !== seq) return;
       if (section === "preferences") {
+        body.onsubmit = null;
         body.innerHTML =
           "<h2>Мои уведомления в Telegram</h2>" +
           data
@@ -336,9 +546,9 @@ export async function admin(root, limited = false) {
         '<div class="ad-list">' +
         (data.items
           .map((x, i) => "<article>" + card(section, x, i, data) + "</article>")
-          .join("") || "<p>Нет записей</p>") +
+          .join("") || "<article><p>Нет записей</p></article>") +
         "</div>" +
-        `<div class="ad-tabs"><button data-step="-1" ${page ? "" : "disabled"}>Назад</button>${page + 1}<button data-step="1" ${(page + 1) * data.limit >= data.total ? "disabled" : ""}>Далее</button></div>`;
+        `<div class="ad-tabs"><button type="button" data-step="-1" ${page ? "" : "disabled"}>Назад</button><span>${page + 1}</span><button type="button" data-step="1" ${(page + 1) * data.limit >= data.total ? "disabled" : ""}>Далее</button></div>`;
       body.onsubmit = async (ev) => {
         ev.preventDefault();
         const f = ev.target,
@@ -413,17 +623,18 @@ export async function admin(root, limited = false) {
     }
   }
   nav.onclick = (ev) => {
-    const next = ev.target.dataset.tab;
-    if (!next) return;
-    section = next;
+    const btn = ev.target.closest("[data-tab]");
+    if (!btn) return;
+    section = btn.dataset.tab;
     q = "";
     page = 0;
-    filter = section === "queue" ? "pending" : "";
+    filter = section === "queue" && pendingCount > 0 ? "pending" : "";
     load();
   };
   body.onclick = (ev) => {
-    if (ev.target.dataset.step) {
-      page += Number(ev.target.dataset.step);
+    const step = ev.target.closest("[data-step]")?.dataset.step;
+    if (step) {
+      page += Number(step);
       load();
     }
   };

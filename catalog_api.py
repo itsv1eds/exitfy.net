@@ -279,6 +279,8 @@ def _profile(uid):
         ).fetchall()
     return {
         "id": uid,
+        "username": _text(user.get("username")),
+        "first_name": _text(user.get("first_name")),
         "language": normalize_language(user.get("language")),
         "broadcast": bool(user.get("broadcast_enabled", True)),
         "paid": user.get("broadcast_paid") is True,
