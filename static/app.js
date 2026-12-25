@@ -824,7 +824,14 @@ async function load(page = state.page, append = false) {
       "#types button,#filters select",
     );
     $("#types").innerHTML = state.subscribed
-      ? "<h2>" + esc(tr("subsHeading")) + data.total + "</h2>"
+      ? '<div class="subs-head"><h2>' +
+        esc(tr("subsHeading")) +
+        data.total +
+        '</h2><label class="subs-all-toggle"><input type="checkbox" id="subs-all-chk" ' +
+        (subscribed("all") ? "checked" : "") +
+        "><span>" +
+        esc(tr("followAllLabel")) +
+        "</span></label></div>"
       : [
           ["plugin", Puzzle, tr("pluginsTab")],
           ["icon", Shapes, tr("iconsTab")],
@@ -843,6 +850,8 @@ async function load(page = state.page, append = false) {
               "</span></button>",
           )
           .join("");
+    if ($("#subs-all-chk"))
+      $("#subs-all-chk").onchange = () => follow("all");
     $("#filters").innerHTML =
       (state.type === "plugin"
         ? "<label>" +

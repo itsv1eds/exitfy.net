@@ -236,6 +236,35 @@ nav a.active:after,
 #types button {
   font-size: 16px;
 }
+.subs-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.subs-head h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.subs-all-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 13px;
+  border-radius: 99px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ink);
+  cursor: pointer;
+}
+.subs-all-toggle input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--button);
+  cursor: pointer;
+}
 #items.list,
 .tools:has(+ .list),
 #items.list + #pages {

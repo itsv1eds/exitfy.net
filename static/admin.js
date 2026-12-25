@@ -619,7 +619,14 @@ export async function admin(root, limited = false) {
         }
       };
     } catch (error) {
-      if (seq === n) body.textContent = error.message;
+      if (seq === n) {
+        body.innerHTML =
+          '<article><h3>Не удалось загрузить раздел</h3><p>' +
+          e(error.message || "Ошибка запроса") +
+          '</p><button type="button" id="ad-retry">Повторить</button></article>';
+        const retry = body.querySelector("#ad-retry");
+        if (retry) retry.onclick = () => load();
+      }
     }
   }
   nav.onclick = (ev) => {

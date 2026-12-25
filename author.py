@@ -53,23 +53,21 @@ def rules():
 
 
 def own_plugins(uid, username):
-    with closing(db("catalog")) as conn:
-        for row in conn.execute(
-            "SELECT payload FROM plugins_items WHERE status='published'"
-        ):
-            entry = json.loads(row[0])
-            if any(s.get("user_id") == uid for s in entry.get("submitters") or []):
-                loc = entry.get("ru") or entry.get("en") or {}
-                fields = {
-                    k: plain((entry.get(k[-2:]) or {}).get(k[:-3])) for k in FIELDS
-                }
-                yield dict(
-                    slug=entry["slug"],
-                    name=loc.get("name") or entry["slug"],
-                    version=loc.get("version"),
-                    categories=categories_for(entry),
-                    **fields,
-                )
+    from core.catalog import find_user_plugins
+
+    handle = username or (user_info(uid).get("username") or "")
+    for entry in find_user_plugins(uid, handle):
+        loc = entry.get("ru") or entry.get("en") or {}
+        fields = {
+            k: plain((entry.get(k[-2:]) or {}).get(k[:-3])) for k in FIELDS
+        }
+        yield dict(
+            slug=entry["slug"],
+            name=loc.get("name") or entry["slug"],
+            version=loc.get("version"),
+            categories=categories_for(entry),
+            **fields,
+        )
 
 
 def can_appeal(entry, uid):
@@ -278,7 +276,10 @@ def target_plugin(uid, username, slug):
     from core.catalog import find_user_plugins
     from core.request_store import get_user_requests
 
-    old = next((p for p in find_user_plugins(uid, "") if p.get("slug") == slug), None)
+    handle = username or (user_info(uid).get("username") or "")
+    old = next(
+        (p for p in find_user_plugins(uid, handle) if p.get("slug") == slug), None
+    )
     with closing(db("catalog")) as conn:
         count = conn.execute(
             "SELECT COUNT(*) FROM plugins_items WHERE slug=? AND status='published'",
