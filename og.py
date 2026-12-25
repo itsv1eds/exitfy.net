@@ -14,6 +14,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import catalog_api
 import common
+from bot.texts import t
+from core.categories import CATEGORY_KEYS
 
 WIDTH = 1200
 HEIGHT = 630
@@ -199,11 +201,19 @@ def _draw_gift_motifs(img: Image.Image, slug: str, hue: int) -> None:
 def _cover_path(item: dict) -> Path | None:
     cover = item.get("cover") or ""
     if re.fullmatch(r"/static/covers/[0-9a-f]{64}\.webp", cover):
-        path = common.ROOT / cover[1:]
-        return path if path.is_file() else None
+        name = Path(cover).name
+        for base in (common.DATA / "covers", common.ROOT / "static" / "covers"):
+            path = base / name
+            if path.is_file():
+                return path
+        return None
     if re.fullmatch(r"/api/packs/[0-9a-f]{64}\.png", cover):
-        path = common.ROOT / ".icon-cache" / "packs" / Path(cover).name
-        return path if path.is_file() else None
+        name = Path(cover).name
+        for base in (common.DATA / "packs", common.ROOT / ".icon-cache" / "packs"):
+            path = base / name
+            if path.is_file():
+                return path
+        return None
     return None
 
 
@@ -265,7 +275,7 @@ def _detect_lang(request: web.Request) -> str:
     return "en"
 
 
-def render_item_card(item: dict, lang: str = "ru") -> bytes:
+def render_item_thumb(item: dict, lang: str = "ru") -> bytes:
     slug = item.get("slug") or item.get("key") or "plugin"
     is_pack = item.get("type") == "icon"
     shade_idx = _shade(slug)
@@ -299,6 +309,153 @@ def render_item_card(item: dict, lang: str = "ru") -> bytes:
     else:
         badge = _draw_fallback_emblem(icon_size, _hsl(hue, 70, 58))
     img.alpha_composite(badge, (ix, iy))
+
+    out = io.BytesIO()
+    img.convert("RGB").save(out, format="PNG", optimize=True)
+    return out.getvalue()
+
+
+def render_item_card(item: dict, lang: str = "ru") -> bytes:
+    slug = item.get("slug") or item.get("key") or "plugin"
+    is_pack = item.get("type") == "icon"
+    shade_idx = _shade(slug)
+    hue = HUES[shade_idx]
+    dark_variant = shade_idx in (4, 6) or is_pack
+    en = lang == "en"
+
+    img = _radial_background(267 if is_pack else hue, dark_variant=dark_variant)
+    _draw_gift_motifs(img, slug, 267 if is_pack else hue)
+
+    scrim = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(scrim)
+    sdraw.rounded_rectangle(
+        (465, 64, 1138, 566),
+        radius=34,
+        fill=(18, 15, 28, 178),
+        outline=(255, 255, 255, 34),
+        width=2,
+    )
+    badge_text = ("Icon Pack" if en else "Иконпак") if is_pack else ("Plugin" if en else "Плагин")
+    cats = item.get("categories") or []
+    if not is_pack and cats and cats[0] in CATEGORY_KEYS:
+        cat_label = t(f"category_{cats[0]}_label_btn", "en" if en else "ru")
+        if cat_label:
+            badge_text = f"{'Plugin' if en else 'Плагин'} · {cat_label}"
+    elif is_pack and item.get("icon_count"):
+        badge_text = (
+            f"Icon Pack · {item['icon_count']} icons"
+            if en
+            else f"Иконпак · {item['icon_count']} иконок"
+        )
+
+    tx = 515
+    max_w = 580
+    bw = int(_measure(badge_text, 22, 600)) + 36
+    sdraw.rounded_rectangle(
+        (tx, 108, tx + min(bw, max_w), 152),
+        radius=22,
+        fill=(188, 169, 255, 42),
+        outline=(188, 169, 255, 110),
+        width=1,
+    )
+    img.alpha_composite(scrim)
+
+    icon_size = 250
+    ix, iy = 140, 180
+    shadow = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle(
+        (ix + 6, iy + 18, ix + icon_size + 6, iy + icon_size + 18),
+        radius=52,
+        fill=(8, 4, 18, 130),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(22))
+    img.alpha_composite(shadow)
+
+    cover_file = _cover_path(item)
+    if cover_file:
+        try:
+            with Image.open(cover_file) as opened:
+                badge = _rounded_image(opened, icon_size, 48 if not is_pack else 28)
+        except OSError:
+            badge = _draw_fallback_emblem(icon_size, _hsl(hue, 70, 58))
+    else:
+        badge = _draw_fallback_emblem(icon_size, _hsl(hue, 70, 58))
+    img.alpha_composite(badge, (ix, iy))
+
+    if not is_pack and cover_file:
+        piece_d = 66
+        px = ix + icon_size - piece_d + 10
+        py = iy + icon_size - piece_d + 6
+        pdraw = ImageDraw.Draw(img)
+        pdraw.ellipse(
+            (px, py, px + piece_d, py + piece_d),
+            fill=(255, 255, 255, 255),
+            outline=(*_hsl(hue, 56, 52), 255),
+            width=4,
+        )
+        accent_dark = _hsl(hue, 52, 34)
+        cx, cy = px + piece_d // 2, py + piece_d // 2
+        pdraw.rounded_rectangle((cx - 11, cy - 11, cx + 11, cy + 11), radius=4, fill=accent_dark)
+        pdraw.ellipse((cx - 5, cy - 16, cx + 5, cy - 6), fill=accent_dark)
+        pdraw.ellipse((cx + 6, cy - 5, cx + 16, cy + 5), fill=accent_dark)
+
+    draw = ImageDraw.Draw(img)
+    _draw_text(draw, (tx + 18, 117), badge_text, 22, 600, (232, 220, 255, 255))
+
+    title_lines = _wrap(item.get("name") or slug, 52, 700, max_w, 2)
+    y = 176
+    for line in title_lines:
+        _draw_text(draw, (tx, y), line, 52, 700, (255, 255, 255, 255))
+        y += 62
+
+    ver = _short_version(item.get("version") or "")
+    author = (item.get("author") or "").split("|")[0].strip()
+    meta_parts = []
+    if ver:
+        meta_parts.append(f"v{ver}")
+    if author:
+        meta_parts.append(author)
+    if item.get("min_version"):
+        meta_parts.append(f"exteraGram {item['min_version']}+")
+    if meta_parts:
+        y += 6
+        meta_line = _wrap(" · ".join(meta_parts), 24, 550, max_w, 1)[0]
+        _draw_text(draw, (tx, y), meta_line, 24, 550, (214, 206, 232, 238))
+        y += 42
+
+    desc = item.get("description") or (
+        ("Icon pack for exteraGram" if en else "Набор иконок для exteraGram")
+        if is_pack
+        else ("Plugin for exteraGram" if en else "Плагин для exteraGram")
+    )
+    desc_lines = _wrap(desc, 25, 400, max_w, 3 if len(title_lines) == 1 else 2)
+    y += 14
+    for line in desc_lines:
+        _draw_text(draw, (tx, y), line, 25, 400, (238, 234, 246, 225))
+        y += 35
+
+    footer_y = 507
+    _draw_text(draw, (tx, footer_y), "exitfy.net", 22, 650, (188, 169, 255, 255))
+    _draw_text(
+        draw,
+        (tx + int(_measure("exitfy.net", 22, 650)) + 12, footer_y),
+        "·  exteraGram Utilities",
+        21,
+        450,
+        (178, 173, 194, 225),
+    )
+    views_text = _format_views(item.get("views"))
+    if views_text:
+        label = views_text + (" views" if en else " просм.")
+        vw = _measure(label, 20, 500)
+        _draw_text(
+            draw,
+            (1096 - vw, footer_y + 1),
+            label,
+            20,
+            500,
+            (180, 176, 198, 210),
+        )
 
     out = io.BytesIO()
     img.convert("RGB").save(out, format="PNG", optimize=True)
@@ -449,6 +606,11 @@ async def _find_item(request: web.Request, kind: str, key: str, lang: str = "ru"
         if key in (item["key"], item["slug"]):
             catalog_api._thumbnail(item)
             return item, counts
+    lower = key.casefold()
+    for item in items:
+        if lower in (item["key"].casefold(), item["slug"].casefold()):
+            catalog_api._thumbnail(item)
+            return item, counts
     return None, counts
 
 
@@ -522,16 +684,16 @@ async def item_page(request: web.Request) -> web.Response:
         )
         return web.Response(text=body, status=404, content_type="text/html")
     encoded = quote(item["key"], safe="~")
-    lang_suffix = "?lang=en" if lang == "en" else ""
+    img_query = "?lang=en&v=2" if lang == "en" else "?v=2"
     body = _inject_meta(
         server.ORIGIN,
         title=_item_og_title(item),
         description=_item_og_description(item, lang),
         url=f"{server.ORIGIN}/{kind}/{encoded}",
-        image_url=f"{server.ORIGIN}/og/{kind}/{encoded}.png{lang_suffix}",
-        image_width=512,
-        image_height=512,
-        twitter_card="summary",
+        image_url=f"{server.ORIGIN}/og/{kind}/{encoded}.png{img_query}",
+        image_width=1200,
+        image_height=630,
+        twitter_card="summary_large_image",
         lang=lang,
     )
     return web.Response(text=body, content_type="text/html")
@@ -557,6 +719,25 @@ async def site_image(request: web.Request) -> web.Response:
         body=png,
         content_type="image/png",
         headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+async def item_thumb(request: web.Request) -> web.Response:
+    lang = _detect_lang(request)
+    kind = request.match_info["type"]
+    key = request.match_info["slug"]
+    item, _ = await _find_item(request, kind, key, lang)
+    if not item:
+        raise web.HTTPNotFound()
+    ident = catalog_api.identity(item)
+    cache_key = f"thumb:{kind}:{lang}:{ident}:{item.get('cover', '')}"
+    png = await asyncio.to_thread(
+        _cached_png, cache_key, lambda: render_item_thumb(item, lang)
+    )
+    return web.Response(
+        body=png,
+        content_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 
@@ -836,6 +1017,7 @@ def setup(app: web.Application) -> None:
             web.get("/api/docs", api_docs),
             web.get("/og/site.jpg", site_banner_jpg),
             web.get("/og/site.png", site_image),
+            web.get("/og/thumb/{type:plugin|icon}/{slug}.png", item_thumb),
             web.get("/og/{type:plugin|icon}/{slug}.png", item_image),
             web.get("/{type:plugin|icon}/{slug}", item_page),
         ]

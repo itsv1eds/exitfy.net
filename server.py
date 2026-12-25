@@ -458,6 +458,18 @@ async def integrated():
             tick += 1
             await asyncio.sleep(300)
 
+    async def _on_published(bot_obj, entry):
+        import covers
+
+        catalog_api.invalidate_cache()
+        try:
+            saved = await covers.sync_live_covers(bot_obj, limit=5)
+            if saved:
+                print(f"Synced {saved} cover(s) right after publish")
+        except Exception as exc:
+            print("Instant cover sync failed:", type(exc).__name__, exc)
+        catalog_api.invalidate_cache()
+
     async def start(bot):
         nonlocal cover_task
         await old_start(bot)
@@ -466,6 +478,9 @@ async def integrated():
             c.bot_username = (await bot.get_me()).username
         except Exception:
             c.bot_username = None
+        from bot.services.request_publication import register_post_publish_hook
+
+        register_post_publish_hook(_on_published)
         await runner.setup()
         await web.TCPSite(runner, HOST, PORT).start()
         cover_task = asyncio.create_task(_cover_loop(bot))
