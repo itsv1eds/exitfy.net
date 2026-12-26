@@ -150,6 +150,8 @@ export function enhanceSelects(root = document) {
     }
     sel.dataset.md3Ready = "1";
     sel.classList.add("md3-native-select");
+    sel.tabIndex = -1;
+    sel.setAttribute("aria-hidden", "true");
 
     const trigger = document.createElement("button");
     trigger.type = "button";
@@ -168,7 +170,7 @@ export function enhanceSelects(root = document) {
     trigger.appendChild(val);
     trigger.insertAdjacentHTML("beforeend", CHEV_SVG);
 
-    trigger.addEventListener("click", (ev) => {
+    const toggle = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       if (sel.disabled) return;
@@ -177,7 +179,17 @@ export function enhanceSelects(root = document) {
       } else {
         openSelectMenu(sel, trigger);
       }
-    });
+    };
+    trigger.addEventListener("click", toggle);
+
+    const wrapLabel = sel.closest("label");
+    if (wrapLabel && wrapLabel.dataset.md3Label !== "1") {
+      wrapLabel.dataset.md3Label = "1";
+      wrapLabel.addEventListener("click", (ev) => {
+        if (ev.target.closest(".md3-select-trigger")) return;
+        toggle(ev);
+      });
+    }
 
     sel.addEventListener("change", () => syncSelect(sel));
     sel.insertAdjacentElement("afterend", trigger);
