@@ -1,4 +1,5 @@
 import { rich } from "./format.js";
+import GIFT_BACKDROPS from "./gift-backdrops.json";
 import {
   detectLang,
   fmtDateParts,
@@ -44,10 +45,13 @@ import {
   Shield,
   List,
   MessageCircle,
+  Moon,
   Globe,
   Image,
+  Sun,
 } from "./remix.js";
 import { api, esc, toast } from "./utils.js";
+import { enhanceSelects } from "./md3.js";
 import { groups } from "./groups.js";
 import { author } from "./author.js";
 import { admin } from "./admin.js";
@@ -117,6 +121,24 @@ let state = {
   view = "grid",
   debounce;
 const subscribed = (slug) => profile.subscriptions?.includes(slug);
+function giftHash(slug) {
+  let h = 2166136261;
+  const s = "gift-v3:" + String(slug || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+function giftClass(item) {
+  if (item.type === "icon" || !GIFT_BACKDROPS.length) return "";
+  return " gift-themed gb-" + (giftHash(item.slug || item.key) % GIFT_BACKDROPS.length);
+}
 function shade(item) {
   return [...item.slug].reduce((a, c) => a + c.charCodeAt(0), 0) % 7;
 }
@@ -290,7 +312,9 @@ function featured(data) {
   $("#latest").innerHTML = data
     .map(
       (p, i) =>
-        '<article class="slide"><button data-id="' +
+        '<article class="slide' +
+        giftClass(p) +
+        '"><button data-id="' +
         i +
         '" class="open" aria-label="' +
         esc(p.name) +
@@ -499,6 +523,10 @@ function renderDetailModal(p, source = null, feedIdx = -1, flipDir = 0) {
       Number.isSafeInteger(p.views) ? fmtNum(p.views) : "",
     ],
     [tr("inPack"), p.icon_count ? symbols(p.icon_count) : ""],
+    [
+      state.lang === "en" ? "Settings UI" : "Настройки",
+      p.has_settings ? (state.lang === "en" ? "Built-in" : "Есть") : "",
+    ],
   ].filter(([, value]) => value);
   const pack = p.type === "icon";
   const caption = [
@@ -539,7 +567,7 @@ function renderDetailModal(p, source = null, feedIdx = -1, flipDir = 0) {
     : "";
   modal(
     `
-    <div class="info-art c${shade(p)} ${pack ? "pack-art" : "gift-art"}">
+    <div class="info-art c${shade(p)} ${pack ? "pack-art" : "gift-art" + giftClass(p)}">
       ${pack ? "" : giftPattern(p)}
       ${isFeed ? '<span class="sheet-counter">' + (feedIdx + 1) + " / " + latest.length + "</span>" : ""}
       ${isFeed ? '<button type="button" class="sheet-nav prev" aria-label="' + esc(tr("prev")) + '">' + icon(ChevronLeft, 20) + '</button><button type="button" class="sheet-nav next" aria-label="' + esc(tr("next")) + '">' + icon(ChevronRight, 20) + "</button>" : ""}
@@ -719,7 +747,7 @@ function drawCards(from = 0) {
         return (
           '<article class="card c' +
           shade(p) +
-          (p.type === "icon" ? " pack" : "") +
+          (p.type === "icon" ? " pack" : giftClass(p)) +
           '"><button class="open" data-id="' +
           i +
           '">' +
@@ -824,6 +852,7 @@ function pager(data) {
        ${pages > 1 ? '<button aria-label="' + esc(tr("prev")) + '" ' + (firstPage === 1 ? "disabled" : "") + ">" + icon(ChevronLeft) + '</button><span aria-live="polite">' + (firstPage === state.page ? state.page : firstPage + "–" + state.page) + esc(tr("ofWord")) + pages + '</span><button aria-label="' + esc(tr("next")) + '" ' + (state.page === pages ? "disabled" : "") + ">" + icon(ChevronRight) + "</button>" : ""}
      </div>`;
   if ($("#more")) $("#more").onclick = () => load(state.page + 1, true);
+  enhanceSelects($("#pages"));
   if ($("#amount"))
     $("#amount").onchange = (e) => {
       state.limit = Number(e.target.value);
@@ -966,6 +995,7 @@ async function load(page = state.page, append = false) {
         load();
       };
     }
+    enhanceSelects($("#filters"));
     document.querySelectorAll(".switch button").forEach(
       (el, i) =>
         (el.onclick = () => {
@@ -1043,6 +1073,17 @@ function syncStaticTexts() {
   const chanLink = $('footer a[href="https://t.me/exteraPluginsSup"]');
   if (chanLink) chanLink.innerHTML = esc(tr("channelFooter")) + icon(External, 15);
 }
+let inTelegram = false;
+function applyBrowserTheme(mode) {
+  const rootEl = document.documentElement;
+  rootEl.dataset.theme = mode;
+  rootEl.style.colorScheme = mode;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = mode === "light" ? "#f2eef6" : "#0e0d14";
+  try {
+    localStorage.setItem("extera-theme", mode);
+  } catch {}
+}
 function renderChrome() {
   $("nav").innerHTML = [
     ["catalog", LayoutGrid, tr("navCatalog")],
@@ -1076,6 +1117,10 @@ function renderChrome() {
     search.focus({ preventScroll: true });
   };
   const nextLang = getLang() === "ru" ? "EN" : "RU";
+  const curTheme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  const themeBtn = inTelegram
+    ? ""
+    : `<button type="button" class="theme-switch" aria-label="${curTheme === "light" ? "Тёмная тема" : "Светлая тема"}" title="${curTheme === "light" ? "Тёмная тема" : "Светлая тема"}">${icon(curTheme === "light" ? Moon : Sun, 17)}</button>`;
   $(".actions").innerHTML =
     '<a href="#new" class="add" aria-label="' +
     esc(tr("addPlugin")) +
@@ -1083,7 +1128,9 @@ function renderChrome() {
     icon(Plus, 19) +
     "<span>" +
     esc(tr("addPlugin")) +
-    '</span></a><button type="button" class="lang-switch" aria-label="' +
+    '</span></a>' +
+    themeBtn +
+    '<button type="button" class="lang-switch" aria-label="' +
     esc(tr("langSwitchAria")) +
     '" title="' +
     esc(tr("langSwitchAria")) +
@@ -1100,6 +1147,28 @@ function renderChrome() {
         esc(tr("loginViaTg")) +
         "</span>") +
     "</button>";
+  const themeToggle = $(".actions .theme-switch");
+  if (themeToggle) {
+    themeToggle.onclick = () => {
+      const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+      const run = () => {
+        applyBrowserTheme(next);
+        renderChrome();
+        const page = location.hash.slice(1) || "catalog";
+        document.querySelectorAll("nav a").forEach((a) => {
+          const current = a.hash === "#" + page;
+          a.classList.toggle("active", current);
+          if (current) a.setAttribute("aria-current", "page");
+          else a.removeAttribute("aria-current");
+        });
+      };
+      if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        document.startViewTransition(run);
+      } else {
+        run();
+      }
+    };
+  }
   $(".actions .lang-switch").onclick = async () => {
     const target = getLang() === "ru" ? "en" : "ru";
     track("lang_switch", "", "", target);
@@ -1200,6 +1269,7 @@ async function start() {
   state.lang = detectLang(init || "");
   syncStaticTexts();
   if (init) {
+    inTelegram = true;
     history.replaceState(
       null,
       "",

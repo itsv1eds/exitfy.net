@@ -384,6 +384,52 @@ async def avatar(req):
         raise web.HTTPNotFound() from None
 
 
+async def health(req):
+    try:
+        from contextlib import closing
+
+        with closing(c.db("catalog")) as conn:
+            conn.execute("SELECT 1").fetchone()
+    except Exception:
+        raise web.HTTPServiceUnavailable(text="db_unavailable") from None
+    return web.json_response(
+        {"ok": True, "bot": bool(c.bot), "ts": int(time.time())},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _prune_tmp_media(max_age_days: int = 7, max_bytes: int = 150 * 1024 * 1024) -> int:
+    cache_dir = c.DATA / "tmp_media"
+    if not cache_dir.is_dir():
+        return 0
+    now = time.time()
+    cutoff = now - max_age_days * 86400
+    entries = []
+    removed = 0
+    for p in cache_dir.iterdir():
+        if not p.is_file():
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if st.st_mtime < cutoff:
+            p.unlink(missing_ok=True)
+            removed += 1
+        else:
+            entries.append((st.st_mtime, st.st_size, p))
+    total = sum(sz for _, sz, _ in entries)
+    if total > max_bytes:
+        entries.sort(key=lambda x: x[0])
+        for _, sz, p in entries:
+            if total <= max_bytes:
+                break
+            p.unlink(missing_ok=True)
+            total -= sz
+            removed += 1
+    return removed
+
+
 async def cover_file(req):
     name = req.match_info["name"]
     if not name or "/" in name or "\\" in name or not name.endswith(".webp"):
@@ -406,6 +452,7 @@ def app():
     site.add_routes(
         [
             web.get("/", index),
+            web.get("/health", health),
             web.get("/demo", index),
             web.get("/api/session", session),
             web.get("/api/avatar", avatar),
@@ -455,6 +502,10 @@ async def integrated():
                     raise
                 except Exception as exc:
                     print("Iconpacks sync failed:", type(exc).__name__, exc)
+                try:
+                    await asyncio.to_thread(_prune_tmp_media)
+                except Exception:
+                    pass
             tick += 1
             await asyncio.sleep(300)
 

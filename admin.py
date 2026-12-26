@@ -4,9 +4,12 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
+import time
 from contextlib import closing
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 
 from aiohttp import web
 import catalog_api
@@ -37,23 +40,236 @@ def revision(item):
     return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
 
 
+_TG_ALLOWED_TAGS = {
+    "b": "b",
+    "strong": "b",
+    "i": "i",
+    "em": "i",
+    "u": "u",
+    "ins": "u",
+    "s": "s",
+    "del": "s",
+    "strike": "s",
+    "code": "code",
+    "pre": "pre",
+    "blockquote": "blockquote",
+    "tg-spoiler": "tg-spoiler",
+    "span": "span",
+    "tg-emoji": "tg-emoji",
+    "a": "a",
+}
+
+
+class _TgHtmlSanitizer(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.stack: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        out_tag = _TG_ALLOWED_TAGS.get(t)
+        if not out_tag:
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if out_tag == "a":
+            href = attr_map.get("href", "").strip()
+            if not re.match(r"^(https?://|tg://user\?id=\d+$)", href, re.I):
+                return
+            self.parts.append(f'<a href="{html.escape(href, quote=True)}">')
+            self.stack.append("a")
+        elif out_tag == "span":
+            if "tg-spoiler" not in attr_map.get("class", "").split():
+                return
+            self.parts.append('<span class="tg-spoiler">')
+            self.stack.append("span")
+        elif out_tag == "tg-emoji":
+            eid = attr_map.get("emoji-id", "").strip()
+            if not eid.isdecimal():
+                return
+            self.parts.append(f'<tg-emoji emoji-id="{eid}">')
+            self.stack.append("tg-emoji")
+        elif out_tag == "blockquote":
+            exp = " expandable" if "expandable" in attr_map else ""
+            self.parts.append(f"<blockquote{exp}>")
+            self.stack.append("blockquote")
+        else:
+            self.parts.append(f"<{out_tag}>")
+            self.stack.append(out_tag)
+
+    def handle_endtag(self, tag):
+        out_tag = _TG_ALLOWED_TAGS.get(tag.lower())
+        if not out_tag or out_tag not in self.stack:
+            return
+        while self.stack:
+            top = self.stack.pop()
+            self.parts.append(f"</{top}>")
+            if top == out_tag:
+                break
+
+    def handle_data(self, data):
+        self.parts.append(html.escape(data, quote=False))
+
+    def finish(self):
+        while self.stack:
+            self.parts.append(f"</{self.stack.pop()}>")
+        return "".join(self.parts)
+
+
+def _sanitize_tg_html(raw: str) -> str:
+    parser = _TgHtmlSanitizer()
+    parser.feed(str(raw or ""))
+    parser.close()
+    return parser.finish().strip()
+
+
+def _normalize_poster_buttons(raw) -> list[list[dict]]:
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        raise web.HTTPBadRequest(text="Некорректный формат кнопок")
+    valid_styles = {"danger", "success", "primary"}
+    rows = []
+    for row in raw[:10]:
+        if not isinstance(row, list):
+            continue
+        built = []
+        for btn in row[:8]:
+            if not isinstance(btn, dict):
+                continue
+            text = str(btn.get("text") or "").strip()[:100]
+            url = str(btn.get("url") or "").strip()[:512]
+            if not text or not url:
+                continue
+            if not re.match(r"^(https?://|tg://)", url, re.I):
+                raise web.HTTPBadRequest(text="Ссылка кнопки должна начинаться с https://, http:// или tg://")
+            entry = {"text": text, "url": url}
+            style = str(btn.get("style") or "").strip()
+            if style in valid_styles:
+                entry["style"] = style
+            icon_id = str(btn.get("icon_custom_emoji_id") or "").strip()
+            if icon_id.isdecimal():
+                entry["icon_custom_emoji_id"] = icon_id
+            built.append(entry)
+        if built:
+            rows.append(built)
+    return rows
+
+
+_USER_KNOWN_KEYS = {
+    "language",
+    "banned",
+    "ban_reason",
+    "banned_at",
+    "ban_permanent",
+    "username",
+    "primary_username",
+    "full_name",
+    "first_name",
+    "last_name",
+    "created_at",
+    "last_seen_at",
+    "identity_checked_at",
+    "rules_read_at",
+    "rules_read_ids",
+    "quiz_passed_at",
+    "broadcast_enabled",
+    "broadcast_paid",
+    "utc_offset",
+    "moderation_preferences",
+    "hidden_moderation_templates",
+}
+
+
+def _fmt_epoch_iso(val):
+    if isinstance(val, (int, float)) and val > 100000000:
+        try:
+            return datetime.fromtimestamp(float(val), tz=timezone.utc).isoformat()
+        except (OSError, ValueError, OverflowError):
+            return ""
+    return val if isinstance(val, str) else ""
+
+
 def project(section, key, item, actor):
     if section == "audit":
         return pick(item, "created_at", "event", "actor_id", "actor", "request_id")
     base = {"id": str(key), "rev": revision(item)}
     if section == "users":
-        return base | pick(
-            item, "username", "first_name", "language", "banned", "ban_reason"
-        )
-    if section == "catalog":
-        local = item.get("ru") or item.get("en")
-        name = local.get("name") if isinstance(local, dict) else None
-        link = ((item.get("channel_message") or {}).get("link")) or ""
+        extra = {}
+        for k, v in item.items():
+            if k in _USER_KNOWN_KEYS:
+                continue
+            if isinstance(v, (str, int, float, bool)):
+                extra[k] = str(v)[:160] if isinstance(v, str) else v
+            elif isinstance(v, list):
+                extra[k] = f"[{len(v)}]"
+            elif isinstance(v, dict):
+                extra[k] = json.dumps(v, ensure_ascii=False)[:180]
+        created_at_val = item.get("created_at") or ""
+        last_seen_val = item.get("last_seen_at") or ""
+        checked_iso = _fmt_epoch_iso(item.get("identity_checked_at"))
+        if created_at_val and created_at_val == last_seen_val and checked_iso:
+            try:
+                t_cr = datetime.fromisoformat(created_at_val).timestamp()
+                t_ch = datetime.fromisoformat(checked_iso).timestamp()
+                if abs(t_cr - t_ch) <= 5:
+                    created_at_val = ""
+                    last_seen_val = ""
+            except (TypeError, ValueError):
+                pass
         return (
             base
-            | pick(item, "status", "version", "updated_at")
+            | pick(
+                item,
+                "username",
+                "primary_username",
+                "full_name",
+                "first_name",
+                "last_name",
+                "language",
+                "ban_reason",
+                "banned_at",
+                "rules_read_at",
+                "quiz_passed_at",
+                "utc_offset",
+            )
             | {
-                "name": name or pick(item, "name").get("name"),
+                "created_at": created_at_val,
+                "last_seen_at": last_seen_val,
+                "banned": bool(item.get("banned")),
+                "ban_permanent": bool(item.get("ban_permanent")),
+                "broadcast_enabled": item.get("broadcast_enabled") is not False,
+                "broadcast_paid": bool(item.get("broadcast_paid")),
+                "identity_checked_at": checked_iso,
+                "avatar_url": f"/api/admin/user-avatar/{key}",
+                "extra": extra,
+            }
+        )
+    if section == "catalog":
+        ru = item.get("ru") if isinstance(item.get("ru"), dict) else {}
+        en = item.get("en") if isinstance(item.get("en"), dict) else {}
+        cm = item.get("channel_message") if isinstance(item.get("channel_message"), dict) else {}
+        authors = item.get("authors") if isinstance(item.get("authors"), dict) else {}
+        reqs = item.get("requirements") if isinstance(item.get("requirements"), dict) else {}
+        settings = item.get("settings") if isinstance(item.get("settings"), dict) else {}
+        link = str(cm.get("link") or "")
+        author_val = authors.get("ru") or authors.get("en") or item.get("author") or ""
+        return (
+            base
+            | pick(item, "status", "version", "published_at", "updated_at")
+            | {
+                "name": ru.get("name") or en.get("name") or item.get("name") or str(key),
+                "name_en": en.get("name") or "",
+                "author": str(author_val),
+                "min_version": str(reqs.get("min_version") or ru.get("min_version") or ""),
+                "has_ui_settings": bool(settings.get("has_ui")),
+                "description_ru": str(ru.get("description") or ""),
+                "description_en": str(en.get("description") or ""),
+                "usage_ru": str(ru.get("usage") or ""),
+                "usage_en": str(en.get("usage") or ""),
+                "views": int(cm.get("views") or 0) if str(cm.get("views") or "").isdigit() else 0,
+                "link": link,
+                "has_channel_post": bool(cm.get("message_id")),
                 "cover": catalog_api.cover_for(str(key), link),
                 "categories": categories_for(item),
             }
@@ -74,7 +290,11 @@ def project(section, key, item, actor):
         or str(key)
     )
     cover = catalog_api.cover_for(slug)
-    if not cover and payload.get("plugin"):
+    if (
+        not cover
+        and payload.get("plugin")
+        and (plugin.get("icon") or plugin.get("file_path") or plugin.get("file_id"))
+    ):
         cover = "/api/admin/req-cover/" + str(key)
     return (
         base
@@ -115,7 +335,8 @@ def project(section, key, item, actor):
     )
 
 
-def document(section, actor, offset):
+def document(section, actor, offset, query=None):
+    query = query or {}
     with closing(db("admin")) as conn:
         row = conn.execute(
             "SELECT value FROM documents WHERE key=?",
@@ -123,31 +344,115 @@ def document(section, actor, offset):
         ).fetchone()
     doc = json.loads(row[0]) if row else {}
     result = {}
+    search = str(query.get("q") or "").strip().casefold()
+    flt = str(query.get("filter") or "").strip()
+    sort_by = str(query.get("sort") or "").strip()
     if section == "poster":
         result["channels"] = [
-            pick(c, "chat_id", "title")
+            pick(c, "chat_id", "title", "username", "added_at")
             for c in doc.get("channels", [])
-            if actor == c.get("owner_user_id") or actor in (c.get("admin_ids") or [])
+            if isinstance(c, dict)
+            and (
+                actor == c.get("owner_user_id")
+                or actor in (c.get("admin_ids") or [])
+            )
         ]
+        ch_titles = {c.get("chat_id"): str(c.get("title") or "") for c in result["channels"]}
         posts = [
-            p for p in reversed(doc.get("posts", [])) if p.get("owner_user_id") == actor
+            p
+            for p in doc.get("posts", [])
+            if isinstance(p, dict) and p.get("owner_user_id") == actor
         ]
-        items = [
-            pick(p, "id", "status", "run_at", "chat_id")
-            | {
-                "text": html.unescape((p.get("content") or {}).get("html_text") or ""),
-                "rev": revision(p),
-            }
-            for p in posts
-        ]
+        if flt and flt != "all":
+            posts = [p for p in posts if p.get("status") == flt]
+        if search:
+            posts = [
+                p
+                for p in posts
+                if search in str((p.get("content") or {}).get("html_text") or "").casefold()
+                or search in str(ch_titles.get(p.get("chat_id"), "")).casefold()
+                or search in str(p.get("chat_id") or "")
+                or search in str(p.get("id") or "").casefold()
+            ]
+        if sort_by == "run_at_asc":
+            posts.sort(key=lambda p: str(p.get("run_at") or ""))
+        elif sort_by == "created_desc":
+            posts.sort(key=lambda p: str(p.get("created_at") or ""), reverse=True)
+        else:
+            posts.sort(key=lambda p: str(p.get("run_at") or ""), reverse=True)
+        items = []
+        for p in posts:
+            content = p.get("content") or {}
+            media = [m for m in (content.get("media") or []) if isinstance(m, dict)]
+            items.append(
+                pick(
+                    p,
+                    "id",
+                    "status",
+                    "run_at",
+                    "created_at",
+                    "chat_id",
+                    "sent_message_id",
+                    "delete_at",
+                    "error",
+                )
+                | {
+                    "text": str(content.get("html_text") or ""),
+                    "buttons": content.get("buttons") if isinstance(content.get("buttons"), list) else [],
+                    "repeat_days": int(content.get("repeat_days") or 0),
+                    "delete_after_minutes": int(content.get("delete_after_minutes") or 0),
+                    "media_count": len(media),
+                    "media_types": [str(m.get("type") or "media") for m in media],
+                    "rich": bool(content.get("rich")),
+                    "rev": revision(p),
+                }
+            )
     else:
+        runs = [r for r in reversed(doc.get("runs", [])) if isinstance(r, dict)]
+        if search:
+            runs = [
+                r
+                for r in runs
+                if search in str(r.get("text") or "").casefold()
+                or search in str(r.get("actor") or "").casefold()
+                or search in str(r.get("actor_id") or "")
+                or search in str(r.get("kind") or "").casefold()
+            ]
         items = [
             pick(
-                r, "kind", "total", "sent", "failed", "status", "created_at", "actor_id"
+                r,
+                "id",
+                "kind",
+                "total",
+                "sent",
+                "failed",
+                "status",
+                "created_at",
+                "finished_at",
+                "actor_id",
+                "actor",
+                "text",
             )
-            for r in reversed(doc.get("runs", []))
+            for r in runs
         ]
     return result | {"items": items[offset : offset + LIMIT], "total": len(items)}
+
+
+_CATALOG_SORTS = {
+    "updated": "COALESCE(json_extract(CAST(payload AS TEXT),'$.updated_at'), json_extract(CAST(payload AS TEXT),'$.published_at'), '') DESC",
+    "published": "COALESCE(json_extract(CAST(payload AS TEXT),'$.published_at'), json_extract(CAST(payload AS TEXT),'$.channel_message.date'), '') DESC, sort_order DESC",
+    "old": "COALESCE(json_extract(CAST(payload AS TEXT),'$.published_at'), '') ASC",
+    "name": "fold(COALESCE(NULLIF(json_extract(CAST(payload AS TEXT),'$.ru.name'),''), NULLIF(json_extract(CAST(payload AS TEXT),'$.name'),''), slug)) ASC",
+    "views": "CAST(COALESCE(json_extract(CAST(payload AS TEXT),'$.channel_message.views'), 0) AS INTEGER) DESC",
+}
+_USER_SORTS = {
+    "banned_at": "COALESCE(json_extract(CAST(payload AS TEXT),'$.banned_at'), '') DESC, CAST(user_id AS INTEGER) DESC",
+    "joined": "COALESCE(json_extract(CAST(payload AS TEXT),'$.created_at'), json_extract(CAST(payload AS TEXT),'$.quiz_passed_at'), '') DESC, CAST(user_id AS INTEGER) DESC",
+    "active": "COALESCE(NULLIF(json_extract(CAST(payload AS TEXT),'$.last_seen_at'),''), NULLIF(json_extract(CAST(payload AS TEXT),'$.rules_read_at'),''), NULLIF(json_extract(CAST(payload AS TEXT),'$.quiz_passed_at'),''), NULLIF(json_extract(CAST(payload AS TEXT),'$.created_at'),''), '') DESC, CAST(user_id AS INTEGER) DESC",
+    "name": "fold(COALESCE(NULLIF(json_extract(CAST(payload AS TEXT),'$.full_name'),''), NULLIF(json_extract(CAST(payload AS TEXT),'$.first_name'),''), NULLIF(json_extract(CAST(payload AS TEXT),'$.username'),''), user_id)) ASC",
+    "id_desc": "CAST(user_id AS INTEGER) DESC",
+    "id_asc": "CAST(user_id AS INTEGER) ASC",
+}
 
 
 def listing(section, actor, query, limited=False):
@@ -156,7 +461,7 @@ def listing(section, actor, query, limited=False):
         raise web.HTTPBadRequest()
     offset = int(page) * LIMIT
     if section not in TABLES:
-        return document(section, actor, offset)
+        return document(section, actor, offset, query)
     source, table, order, key, status = TABLES[section]
     where = "1"
     params = []
@@ -167,21 +472,29 @@ def listing(section, actor, query, limited=False):
           AND json_extract(CAST(payload AS TEXT),'$.type') IN ('new','update')
           AND COALESCE(json_extract(CAST(payload AS TEXT),'$.history_only'),0)=0
           AND COALESCE(json_extract(CAST(payload AS TEXT),'$.payload.update_notification_pending'),0)=0
+          AND COALESCE(CAST(payload AS TEXT),'$.payload.user_id') IS NOT NULL
           AND COALESCE(CAST(json_extract(CAST(payload AS TEXT),'$.payload.user_id') AS TEXT),'') != ?"""
         params.append(str(actor))
     value = query.get("filter", "")
     if status and value:
         where += f" AND {status}=?"
         params.append(value)
+    sort_key = str(query.get("sort") or "").strip()
+    if section == "catalog":
+        order = _CATALOG_SORTS.get(sort_key, _CATALOG_SORTS["published"])
+    elif section == "users":
+        if not sort_key:
+            sort_key = "banned_at" if value == "1" else "active"
+        order = _USER_SORTS.get(sort_key, _USER_SORTS["active"])
     search = query.get("q", "").strip()
     if len(search) > 160:
         raise web.HTTPBadRequest()
     if search:
         paths = {
             "queue": ("payload.plugin.name", "payload.username", "payload.user_id"),
-            "catalog": ("name", "ru.name", "en.name"),
-            "users": ("username", "first_name"),
-            "audit": ("event", "actor_id", "request_id"),
+            "catalog": ("name", "ru.name", "en.name", "authors.ru", "authors.en"),
+            "users": ("username", "primary_username", "full_name", "first_name", "ban_reason"),
+            "audit": ("event", "actor_id", "actor", "request_id"),
         }[section]
         if limited:
             paths = ("payload.plugin.name",)
@@ -200,6 +513,56 @@ def listing(section, actor, query, limited=False):
             [*params, LIMIT, offset],
         )
         items = [project(section, k, json.loads(raw), actor) for k, raw in rows]
+    if section == "users" and items:
+        uid_list = [str(it["id"]) for it in items]
+        placeholders = ",".join("?" for _ in uid_list)
+        subs_map = {}
+        reqs_map = {}
+        try:
+            with closing(db("admin")) as conn:
+                for uid_val, cnt in conn.execute(
+                    f"SELECT user_id, COUNT(*) FROM subscriptions_items WHERE user_id IN ({placeholders}) GROUP BY user_id",
+                    uid_list,
+                ):
+                    subs_map[str(uid_val)] = int(cnt)
+                for uid_val, cnt in conn.execute(
+                    f"SELECT CAST(json_extract(CAST(payload AS TEXT),'$.payload.user_id') AS TEXT) AS uid, COUNT(*) FROM requests_items WHERE CAST(json_extract(CAST(payload AS TEXT),'$.payload.user_id') AS TEXT) IN ({placeholders}) GROUP BY uid",
+                    uid_list,
+                ):
+                    if uid_val:
+                        reqs_map[str(uid_val)] = int(cnt)
+        except Exception:
+            pass
+        need_ban_date = {str(it["id"]) for it in items if it.get("banned") and not it.get("banned_at")}
+        ban_dates = {}
+        if need_ban_date:
+            try:
+                with closing(db("audit")) as conn:
+                    for (raw_ev,) in conn.execute(
+                        "SELECT payload FROM events ORDER BY id DESC LIMIT 2000"
+                    ):
+                        try:
+                            ev = json.loads(raw_ev)
+                        except (ValueError, TypeError):
+                            continue
+                        if ev.get("event") not in ("web.ban", "moderation.ban", "moderation.author_banned"):
+                            continue
+                        det = ev.get("details") or {}
+                        target_s = str(det.get("user_id") or "")
+                        if target_s in need_ban_date and target_s not in ban_dates:
+                            ts = ev.get("created_at") or ev.get("timestamp") or ""
+                            if ts:
+                                ban_dates[target_s] = ts
+                            if len(ban_dates) == len(need_ban_date):
+                                break
+            except Exception:
+                pass
+        for it in items:
+            sid = str(it["id"])
+            it["subscriptions_count"] = subs_map.get(sid, 0)
+            it["requests_count"] = reqs_map.get(sid, 0)
+            if not it.get("banned_at") and sid in ban_dates:
+                it["banned_at"] = ban_dates[sid]
     if limited:
         for item in items:
             for field_name in (
@@ -219,16 +582,43 @@ def listing(section, actor, query, limited=False):
 
 
 async def read(request):
-    actor = require_admin(
-        request, allow_moderator=request.match_info["section"] == "queue"
-    )
+    section = request.match_info["section"]
+    actor = require_admin(request, allow_moderator=section == "queue")
     result = await asyncio.to_thread(
         listing,
-        request.match_info["section"],
+        section,
         actor,
         request.query,
         request.get(LIMITED, False),
     )
+    if section == "users" and result.get("items"):
+        bot = bot_instance()
+        if bot:
+            to_resolve = []
+            for it in result["items"]:
+                if not it.get("username") and not it.get("full_name") and not it.get("first_name"):
+                    if not it.get("identity_checked_at") and str(it["id"]).isdecimal():
+                        to_resolve.append(int(it["id"]))
+                if len(to_resolve) >= 12:
+                    break
+            if to_resolve:
+                try:
+                    from bot.services.chat_info import get_chat_labels
+
+                    labels = await asyncio.wait_for(
+                        get_chat_labels(bot, to_resolve, resolve_members=True),
+                        timeout=3.5,
+                    )
+                    for it in result["items"]:
+                        uid_i = int(it["id"]) if str(it["id"]).isdecimal() else None
+                        info = labels.get(uid_i) if uid_i is not None else None
+                        if info:
+                            if info.get("username") and not it.get("username"):
+                                it["username"] = info["username"]
+                            if info.get("name") and not it.get("full_name"):
+                                it["full_name"] = info["name"]
+                except Exception:
+                    pass
     try:
         live()
         writable = True
@@ -324,6 +714,16 @@ async def ban(actor, data):
         raise web.HTTPConflict()
     if data["banned"]:
         users.ban_user(target, field(data, "reason", 500))
+        bot = bot_instance()
+        if bot:
+            try:
+                from bot.services.chat_info import get_chat_labels
+
+                await asyncio.wait_for(
+                    get_chat_labels(bot, [target], resolve_members=True), timeout=2.5
+                )
+            except Exception:
+                pass
     else:
         users.unban_user(target)
     await users.flush_user_store()
@@ -333,6 +733,48 @@ async def ban(actor, data):
         details={"user_id": target},
     )
     return "Доступ изменён"
+
+
+async def delete_user_data(actor, data):
+    uid = field(data, "id", 16)
+    if (
+        not uid.isdecimal()
+        or int(uid) <= 0
+        or int(uid) == actor
+        or str(data.get("confirm") or "") != uid
+    ):
+        raise web.HTTPBadRequest()
+    from bot.cache import get_admins
+    from bot.services.audit import add_audit_event
+    from core import user_store as users
+    from core.storage import flush_documents, load_subscriptions, save_subscriptions
+
+    target = int(uid)
+    if target in get_admins():
+        raise web.HTTPForbidden(text="Нельзя удалить данные администратора")
+    removed = users.delete_user(target)
+    await users.flush_user_store()
+    subs_doc = load_subscriptions()
+    subs = subs_doc.get("subscriptions") if isinstance(subs_doc.get("subscriptions"), dict) else {}
+    had_subs = str(target) in subs
+    if had_subs:
+        subs.pop(str(target), None)
+        subs_doc["subscriptions"] = subs
+        save_subscriptions(subs_doc)
+        await flush_documents("subscriptions")
+    av_path = common.DATA / "avatars" / f"u_{target}.jpg"
+    if av_path.is_file():
+        try:
+            av_path.unlink()
+        except OSError:
+            pass
+    _avatar_miss.pop(str(target), None)
+    add_audit_event(
+        "web.user_deleted",
+        actor_id=actor,
+        details={"user_id": target, "had_record": removed, "had_subs": had_subs},
+    )
+    return "Все сохранённые данные пользователя удалены"
 
 
 async def category(actor, data):
@@ -370,34 +812,330 @@ async def category(actor, data):
     return "Категории в каталоге обновлены"
 
 
-async def schedule(actor, data):
+async def catalog_edit(actor, data):
+    slug = field(data, "id", 160)
     try:
-        when = datetime.fromisoformat(field(data, "run_at"))
-        channel = int(field(data, "channel"))
+        keys = normalize_categories(data.get("categories"), strict=True)
     except ValueError:
-        raise web.HTTPBadRequest() from None
-    if not when.tzinfo or when <= datetime.now(timezone.utc):
-        raise web.HTTPBadRequest(text="Выберите будущее время")
-    text = html.escape(field(data, "text", 3500))
+        raise web.HTTPBadRequest(text="Проверьте категории") from None
+    if not keys:
+        raise web.HTTPBadRequest(text="Выберите от одной до трёх категорий")
+    from bot.services.audit import add_audit_event
+    from core.catalog import invalidate_catalog_cache
+    from core.storage import flush_documents, load_plugins, save_plugins
+
+    doc = load_plugins()
+    matches = [p for p in doc["plugins"] if p.get("slug") == slug]
+    if len(matches) != 1:
+        raise web.HTTPConflict(text="Плагин не найден")
+    item = matches[0]
+    check(item, data)
+    name = field(data, "name", 120)
+    name_en = str(data.get("name_en") or "").strip()[:120]
+    author = str(data.get("author") or "").strip()[:200]
+    version = str(data.get("version") or "").strip()[:60]
+    min_version = str(data.get("min_version") or "").strip()[:40]
+    has_ui = bool(data.get("has_ui_settings"))
+    desc_ru = str(data.get("description_ru") or "").strip()[:3500]
+    desc_en = str(data.get("description_en") or "").strip()[:3500]
+    usage_ru = str(data.get("usage_ru") or "").strip()[:3500]
+    usage_en = str(data.get("usage_en") or "").strip()[:3500]
+
+    ru = item.setdefault("ru", {})
+    en = item.setdefault("en", {})
+    ru["name"] = name
+    ru["description"] = desc_ru
+    ru["usage"] = usage_ru
+    if version:
+        ru["version"] = version
+    if min_version:
+        ru["min_version"] = min_version
+    en["name"] = name_en or name
+    if desc_en:
+        en["description"] = desc_en
+    if usage_en:
+        en["usage"] = usage_en
+    if version:
+        en["version"] = version
+        item["version"] = version
+    if min_version:
+        en["min_version"] = min_version
+    authors = item.setdefault("authors", {})
+    authors["ru"] = author
+    if not authors.get("en"):
+        authors["en"] = author
+    reqs = item.setdefault("requirements", {})
+    reqs["min_version"] = min_version
+    settings = item.setdefault("settings", {})
+    settings["has_ui"] = has_ui
+    item.update(category=keys[0], categories=keys)
+    if "category_label" in item:
+        item["category_label"] = ", ".join(keys)
+    if "category_keys" in item:
+        item["category_keys"] = keys
+    if "category_key" in item:
+        item["category_key"] = keys[0]
+    item["updated_at"] = datetime.now(timezone.utc).isoformat()
+    save_plugins(doc)
+    invalidate_catalog_cache()
+    await flush_documents("plugins")
+
+    channel_note = ""
+    if data.get("sync_channel"):
+        cm = item.get("channel_message") or {}
+        message_id = cm.get("message_id")
+        if message_id:
+            try:
+                from bot.services.publish import build_channel_post
+                from userbot.client import get_userbot
+
+                userbot = await get_userbot()
+                if not userbot:
+                    channel_note = " (пост в канале не обновлён: юзербот недоступен)"
+                else:
+                    entry = {
+                        "payload": {
+                            "plugin": {
+                                "name": name,
+                                "author": author,
+                                "description": desc_ru or desc_en,
+                                "version": version or item.get("version") or "",
+                                "min_version": min_version,
+                                "has_ui_settings": has_ui,
+                            },
+                            "description_ru": desc_ru,
+                            "description_en": desc_en,
+                            "usage_ru": usage_ru,
+                            "usage_en": usage_en,
+                            "categories": keys,
+                            "category": keys[0],
+                        }
+                    }
+                    post_text = build_channel_post(entry)
+                    ent = await userbot.get_publish_entity()
+                    ok = await userbot.edit_channel_text(ent, int(message_id), post_text)
+                    channel_note = " и пост в канале обновлён" if ok else " (пост в канале не изменён)"
+            except Exception as exc:
+                channel_note = f" (не удалось обновить пост: {exc})"
+    add_audit_event(
+        "web.catalog_edit",
+        actor_id=actor,
+        details={"slug": slug, "categories": keys, "version": version},
+    )
+    return f"Плагин обновлён в каталоге{channel_note}"
+
+
+async def catalog_delete(actor, data, tasks):
+    slug = field(data, "id", 160)
+    reason = field(data, "reason", 500)
+    if str(data.get("confirm") or "") != slug:
+        raise web.HTTPBadRequest()
+    from bot.services.audit import add_audit_event
+    from bot.services.request_publication import (
+        notify_plugin_authors_removed,
+        remove_published_plugin,
+    )
+    from core.catalog import invalidate_catalog_cache
+
+    try:
+        removed = await remove_published_plugin(slug)
+    except ValueError as exc:
+        raise web.HTTPConflict(text=str(exc)) from None
+    invalidate_catalog_cache()
+    add_audit_event(
+        "moderation.plugin_deleted",
+        actor_id=actor,
+        details={"item": slug, "reason": reason},
+    )
+    bot = bot_instance()
+    if bot:
+        t = asyncio.create_task(notify_plugin_authors_removed(bot, removed, reason))
+        tasks.add(t)
+        t.add_done_callback(tasks.discard)
+    return "Плагин удалён из каталога"
+
+
+async def schedule(actor, data):
     from bot.services import poster
     from core.storage import flush_documents
 
+    send_now = bool(data.get("send_now"))
+    try:
+        channel = int(field(data, "channel", 32))
+    except ValueError:
+        raise web.HTTPBadRequest() from None
+    if send_now:
+        when = datetime.now(timezone.utc)
+    else:
+        try:
+            when = datetime.fromisoformat(field(data, "run_at"))
+        except ValueError:
+            raise web.HTTPBadRequest() from None
+        if not when.tzinfo or when <= datetime.now(timezone.utc):
+            raise web.HTTPBadRequest(text="Выберите будущее время")
+    raw_text = str(data.get("text") or "").strip()
+    if not raw_text or len(raw_text) > 4096:
+        raise web.HTTPBadRequest(text="Проверьте текст поста (1–4096 символов)")
+    text = _sanitize_tg_html(raw_text)
+    buttons = _normalize_poster_buttons(data.get("buttons"))
     if not poster.can_manage(poster.get_channel(channel), actor):
         raise web.HTTPForbidden()
     if not await poster.is_channel_admin(bot_instance(), channel, actor):
-        raise web.HTTPForbidden()
-    repeat = int(data.get("repeat_days", 0))
-    delete = int(data.get("delete_after_minutes", 0))
+        raise web.HTTPForbidden(text="Нет прав администратора в канале")
+    repeat = int(data.get("repeat_days", 0) or 0)
+    delete = int(data.get("delete_after_minutes", 0) or 0)
     if not 0 <= repeat <= 365 or not 0 <= delete <= 2879:
         raise web.HTTPBadRequest()
-    poster.add_post(
+    entry = poster.add_post(
         actor,
         channel,
         when.astimezone(timezone.utc).isoformat(),
-        {"html_text": text, "repeat_days": repeat, "delete_after_minutes": delete},
+        {
+            "html_text": text,
+            "buttons": buttons,
+            "repeat_days": repeat,
+            "delete_after_minutes": delete,
+            "rich": bool(data.get("rich")),
+        },
     )
+    if send_now:
+        ok = await poster.deliver_post(bot_instance(), entry)
+        await flush_documents("poster")
+        if not ok:
+            raise web.HTTPBadGateway(text="Не удалось отправить пост сейчас — проверьте права бота")
+        return "Пост отправлен в канал"
     await flush_documents("poster")
     return "Пост запланирован"
+
+
+async def poster_edit(actor, data):
+    from bot.services import poster
+    from core.storage import flush_documents
+
+    pid = field(data, "id", 64)
+    post = poster.get_post(pid)
+    if not post:
+        raise web.HTTPNotFound(text="Пост не найден")
+    if post.get("owner_user_id") != actor:
+        raise web.HTTPForbidden()
+    if not await poster.is_channel_admin(bot_instance(), post.get("chat_id"), actor):
+        raise web.HTTPForbidden(text="Нет прав администратора в канале")
+    check(post, data)
+    raw_text = str(data.get("text") or "").strip()
+    if not raw_text or len(raw_text) > 4096:
+        raise web.HTTPBadRequest(text="Проверьте текст поста")
+    new_text = _sanitize_tg_html(raw_text)
+    buttons = _normalize_poster_buttons(data.get("buttons"))
+    old_content = dict(post.get("content") or {})
+    status = post.get("status")
+    run_at_iso = None
+    if status == "scheduled" and data.get("run_at"):
+        try:
+            when = datetime.fromisoformat(str(data["run_at"]))
+        except ValueError:
+            raise web.HTTPBadRequest(text="Некорректная дата") from None
+        if not when.tzinfo or when <= datetime.now(timezone.utc):
+            raise web.HTTPBadRequest(text="Выберите будущее время")
+        run_at_iso = when.astimezone(timezone.utc).isoformat()
+    if status == "sent":
+        await poster.edit_sent_post(bot_instance(), post, new_text, buttons)
+    old_content["html_text"] = new_text
+    old_content["buttons"] = buttons
+    if "repeat_days" in data:
+        rd = int(data.get("repeat_days") or 0)
+        if not 0 <= rd <= 365:
+            raise web.HTTPBadRequest()
+        old_content["repeat_days"] = rd
+    if "delete_after_minutes" in data:
+        dm = int(data.get("delete_after_minutes") or 0)
+        if not 0 <= dm <= 2879:
+            raise web.HTTPBadRequest()
+        old_content["delete_after_minutes"] = dm
+    if not poster.update_post(
+        pid, actor, content=old_content, run_at_iso=run_at_iso, allow_sent=True
+    ):
+        raise web.HTTPConflict()
+    await flush_documents("poster")
+    return "Пост обновлён"
+
+
+async def poster_delete_sent(actor, data):
+    from bot.services import poster
+    from core.storage import flush_documents
+
+    pid = field(data, "id", 64)
+    post = poster.get_post(pid)
+    if not post:
+        raise web.HTTPNotFound(text="Пост не найден")
+    if post.get("owner_user_id") != actor:
+        raise web.HTTPForbidden()
+    if str(data.get("confirm") or "") != pid:
+        raise web.HTTPBadRequest()
+    await poster.delete_sent_post(bot_instance(), post)
+    await flush_documents("poster")
+    return "Пост удалён из канала"
+
+
+async def poster_send_now(actor, data):
+    from bot.services import poster
+    from core.storage import flush_documents
+
+    pid = field(data, "id", 64)
+    post = poster.get_post(pid)
+    if not post or post.get("status") != "scheduled":
+        raise web.HTTPConflict(text="Пост не найден или уже обработан")
+    if post.get("owner_user_id") != actor:
+        raise web.HTTPForbidden()
+    if not await poster.is_channel_admin(bot_instance(), post.get("chat_id"), actor):
+        raise web.HTTPForbidden(text="Нет прав администратора в канале")
+    ok = await poster.deliver_post(bot_instance(), post)
+    await flush_documents("poster")
+    if not ok:
+        raise web.HTTPBadGateway(text="Не удалось отправить пост")
+    return "Пост отправлен в канал"
+
+
+async def poster_channel_add(actor, data):
+    from bot.services import poster
+    from core.storage import flush_documents
+
+    raw = field(data, "channel", 120)
+    bot = bot_instance()
+    if not bot:
+        raise web.HTTPServiceUnavailable()
+    chat_ref = int(raw) if re.fullmatch(r"-?\d+", raw) else raw if raw.startswith("@") else "@" + raw
+    try:
+        chat = await bot.get_chat(chat_ref)
+        if chat.type not in ("channel", "supergroup", "group"):
+            raise web.HTTPBadRequest(text="Укажите канал или группу")
+    except web.HTTPException:
+        raise
+    except Exception:
+        raise web.HTTPBadRequest(text="Бот не найден в этом канале. Добавьте бота в администраторы канала") from None
+    user_ok = await poster.is_channel_admin(bot, chat.id, actor)
+    bot_ok = await poster.is_channel_admin(bot, chat.id, bot.id)
+    if not user_ok or not bot_ok:
+        raise web.HTTPForbidden(text="Вы и бот должны быть администраторами канала")
+    entry = poster.upsert_channel(chat.id, chat.title or str(chat.id), chat.username or "", actor)
+    await flush_documents("poster")
+    return f"Канал «{entry['title']}» подключён"
+
+
+async def poster_channel_remove(actor, data):
+    from bot.services import poster
+    from core.storage import flush_documents
+
+    try:
+        chat_id = int(field(data, "channel", 32))
+    except ValueError:
+        raise web.HTTPBadRequest() from None
+    ch = poster.get_channel(chat_id)
+    if not ch:
+        raise web.HTTPNotFound(text="Канал не найден")
+    if not poster.remove_channel(chat_id, actor):
+        raise web.HTTPForbidden()
+    await flush_documents("poster")
+    return "Канал отключён"
 
 
 async def cancel(actor, data):
@@ -405,7 +1143,8 @@ async def cancel(actor, data):
     from core.storage import flush_documents
 
     pid = field(data, "id")
-    check(poster.get_post(pid), data)
+    post = poster.get_post(pid)
+    check(post, data)
     if not poster.cancel_post(pid, actor):
         raise web.HTTPConflict()
     await flush_documents("poster")
@@ -414,8 +1153,11 @@ async def cancel(actor, data):
 
 async def broadcast(actor, data, tasks):
     kind = field(data, "kind")
-    text = html.escape(field(data, "text", 3500))
-    if kind not in ("all", "moderation") or data.get("confirm") != kind:
+    raw_text = str(data.get("text") or "").strip()
+    if not raw_text or len(raw_text) > 4096:
+        raise web.HTTPBadRequest(text="Проверьте текст рассылки")
+    text = _sanitize_tg_html(raw_text)
+    if not text or kind not in ("all", "moderation") or data.get("confirm") != kind:
         raise web.HTTPBadRequest()
     from bot.cache import get_admins
     from bot.services.broadcast import claim_broadcast, deliver_broadcast
@@ -452,8 +1194,15 @@ ACTIONS = {
     "decision": decide,
     "vote": vote,
     "ban": ban,
+    "user_delete": delete_user_data,
     "category": category,
+    "catalog_edit": catalog_edit,
     "schedule": schedule,
+    "poster_edit": poster_edit,
+    "poster_delete_sent": poster_delete_sent,
+    "poster_send_now": poster_send_now,
+    "poster_channel_add": poster_channel_add,
+    "poster_channel_remove": poster_channel_remove,
     "cancel": cancel,
 }
 
@@ -474,6 +1223,8 @@ async def write(request):
     action = request.match_info["action"]
     if action == "broadcast":
         message = await broadcast(actor, data, request.app[TASKS])
+    elif action == "catalog_delete":
+        message = await catalog_delete(actor, data, request.app[TASKS])
     else:
         message = await ACTIONS[action](actor, data)
     return web.json_response({"message": message})
@@ -571,6 +1322,10 @@ def _overview_data(actor, limited=False):
     backup_cfg = cfg.get("backup") if isinstance(cfg.get("backup"), dict) else {}
     maint_cfg = cfg.get("maintenance") if isinstance(cfg.get("maintenance"), dict) else {}
     blocklist = cfg.get("plugin_blocklist") if isinstance(cfg.get("plugin_blocklist"), list) else []
+    m_summary = metrics.summary(7)
+    for tp in m_summary.get("top_plugins") or []:
+        if isinstance(tp, dict) and tp.get("slug") and not tp.get("cover"):
+            tp["cover"] = catalog_api.cover_for(str(tp["slug"]))
     return {
         "writable": bool(common.bot and os.getenv("WEB_WRITE") == "1"),
         "limited": limited,
@@ -603,7 +1358,7 @@ def _overview_data(actor, limited=False):
         },
         "blocklist_count": len(blocklist),
         "recent_audit": recent_audit,
-        "metrics": metrics.summary(7),
+        "metrics": m_summary,
     }
 
 
@@ -658,11 +1413,35 @@ def _enrich_blocklist(slugs: list[str], meta_map: dict) -> list[dict]:
                     }
     except Exception:
         pass
+    audit_blocked = {}
+    try:
+        with closing(db("audit")) as conn:
+            for (raw_ev,) in conn.execute(
+                "SELECT payload FROM events ORDER BY id DESC LIMIT 3000"
+            ):
+                try:
+                    ev = json.loads(raw_ev)
+                except (ValueError, TypeError):
+                    continue
+                if ev.get("event") not in ("admin.blocklist.add", "moderation.plugin_blocked"):
+                    continue
+                det = ev.get("details") or {}
+                cand = str(det.get("slug") or det.get("plugin_id") or "").strip().lower()
+                if cand in wanted and cand not in audit_blocked:
+                    ts = ev.get("created_at") or ev.get("timestamp") or ""
+                    if ts:
+                        audit_blocked[cand] = {
+                            "blocked_at": ts,
+                            "blocked_by": ev.get("actor_id"),
+                        }
+    except Exception:
+        pass
     out = []
     for slug in sorted(slugs):
         saved = meta_map.get(slug) if isinstance(meta_map.get(slug), dict) else {}
         cat = catalog_info.get(slug) or {}
         req = req_info.get(slug) or {}
+        aud = audit_blocked.get(slug) or {}
         out.append(
             {
                 "slug": slug,
@@ -675,6 +1454,8 @@ def _enrich_blocklist(slugs: list[str], meta_map: dict) -> list[dict]:
                 "cover": saved.get("cover")
                 or cat.get("cover")
                 or catalog_api.cover_for(slug),
+                "blocked_at": saved.get("blocked_at") or aud.get("blocked_at") or "",
+                "blocked_by": saved.get("blocked_by") or aud.get("blocked_by"),
             }
         )
     return out
@@ -701,21 +1482,32 @@ async def blocklist(request):
         data = await request.json()
         slug = field(data, "slug", 120).lower()
         mode = data.get("action")
-        if not slug or mode not in ("add", "remove"):
+        if not slug or mode not in ("add", "edit", "remove"):
             raise web.HTTPBadRequest()
         if mode == "add":
             if slug not in items:
                 items.append(slug)
             entry = dict(meta_map.get(slug) or {})
-            if data.get("description"):
+            if not entry.get("blocked_at"):
+                entry["blocked_at"] = datetime.now(timezone.utc).isoformat()
+                entry["blocked_by"] = actor
+            if data.get("description") is not None and str(data.get("description")).strip():
                 entry["description"] = field(data, "description", 300)
-            if data.get("reason"):
+            if data.get("reason") is not None and str(data.get("reason")).strip():
                 entry["reason"] = field(data, "reason", 300)
             cover = catalog_api.cover_for(slug)
             if cover:
                 entry["cover"] = cover
-            if entry:
-                meta_map[slug] = entry
+            meta_map[slug] = entry
+        elif mode == "edit":
+            if slug not in items:
+                raise web.HTTPNotFound(text="Запись не найдена")
+            entry = dict(meta_map.get(slug) or {})
+            desc_raw = str(data.get("description") or "").strip()[:300]
+            reason_raw = str(data.get("reason") or "").strip()[:300]
+            entry["description"] = desc_raw
+            entry["reason"] = reason_raw
+            meta_map[slug] = entry
         elif mode == "remove":
             items = [x for x in items if x != slug]
             meta_map.pop(slug, None)
@@ -803,13 +1595,59 @@ async def templates(request):
     return web.json_response(result, headers={"Cache-Control": "private, no-store"})
 
 
-_req_cover_miss = set()
+_req_cover_miss: dict[str, float] = {}
+_avatar_miss: dict[str, float] = {}
+
+
+async def user_avatar(request):
+    require_admin(request, allow_moderator=False)
+    uid = request.match_info["uid"]
+    if not uid.isdecimal() or int(uid) <= 0:
+        raise web.HTTPBadRequest()
+    now = time.monotonic()
+    miss_at = _avatar_miss.get(uid)
+    if miss_at and now - miss_at < 600:
+        raise web.HTTPNotFound()
+    dest = common.DATA / "avatars"
+    dest.mkdir(parents=True, exist_ok=True)
+    cached = dest / f"u_{uid}.jpg"
+    if cached.is_file() and time.time() - cached.stat().st_mtime < 86400:
+        return web.FileResponse(
+            cached, headers={"Cache-Control": "private, max-age=3600"}
+        )
+    bot = bot_instance()
+    if not bot:
+        raise web.HTTPNotFound()
+    try:
+        photos = await bot.get_user_profile_photos(int(uid), limit=1)
+        if not photos.photos or not photos.photos[0]:
+            _avatar_miss[uid] = now
+            raise web.HTTPNotFound()
+        sizes = photos.photos[0]
+        chosen = next((s for s in sizes if (s.width or 0) <= 320), sizes[0])
+        buf = await bot.download(chosen)
+        raw = buf.getvalue() if hasattr(buf, "getvalue") else buf.read()
+        if not raw or len(raw) > 2 * 1024 * 1024:
+            _avatar_miss[uid] = now
+            raise web.HTTPNotFound()
+        cached.write_bytes(raw)
+        _avatar_miss.pop(uid, None)
+    except web.HTTPException:
+        raise
+    except Exception:
+        _avatar_miss[uid] = now
+        raise web.HTTPNotFound() from None
+    return web.FileResponse(
+        cached, headers={"Cache-Control": "private, max-age=3600"}
+    )
 
 
 async def req_cover(request):
     require_admin(request, allow_moderator=True)
     req_id = request.match_info["req_id"]
-    if req_id in _req_cover_miss:
+    now = time.monotonic()
+    miss_at = _req_cover_miss.get(req_id)
+    if miss_at and now - miss_at < 300:
         raise web.HTTPNotFound()
     digest = hashlib.sha256(req_id.encode()).hexdigest()
     dest = common.DATA / "covers"
@@ -824,48 +1662,50 @@ async def req_cover(request):
             "SELECT payload FROM requests_items WHERE request_id=?", (req_id,)
         ).fetchone()
     if not row:
-        _req_cover_miss.add(req_id)
+        _req_cover_miss[req_id] = now
         raise web.HTTPNotFound()
     entry = json.loads(row[0])
     payload = entry.get("payload") or {}
     plugin = payload.get("plugin") or {}
-    file_path = plugin.get("file_path")
-    file_id = plugin.get("file_id")
-    ext = "." + str(plugin.get("file_extension") or plugin.get("ext") or "plugin").lstrip(".").lower()
-    if ext not in (".plugin", ".elyx", ".eaf"):
-        fname = str(plugin.get("file_name") or "")
-        ext = "." + fname.rsplit(".", 1)[-1].lower() if "." in fname else ".plugin"
-    if ext not in (".plugin", ".elyx", ".eaf"):
-        _req_cover_miss.add(req_id)
-        raise web.HTTPNotFound()
-
-    raw_plugin = None
-    if file_path and os.path.isfile(file_path):
-        try:
-            with open(file_path, "rb") as fh:
-                raw_plugin = fh.read(25 * 1024 * 1024)
-        except OSError:
-            raw_plugin = None
-    if raw_plugin is None and file_id:
-        bot = bot_instance()
-        if bot:
-            try:
-                tg_file = await bot.get_file(file_id)
-                if tg_file and tg_file.file_path and (not tg_file.file_size or tg_file.file_size <= 25 * 1024 * 1024):
-                    buf = await bot.download_file(tg_file.file_path)
-                    raw_plugin = buf.read() if hasattr(buf, "read") else bytes(buf)
-            except Exception:
-                raw_plugin = None
-    if not raw_plugin:
-        _req_cover_miss.add(req_id)
-        raise web.HTTPNotFound()
 
     import covers
     from plugin_metadata import document_metadata, icon_ref
 
-    ref = icon_ref(document_metadata(raw_plugin, ext).get("__icon__"))
+    ref = icon_ref(plugin.get("icon"))
     if not ref:
-        _req_cover_miss.add(req_id)
+        file_path = plugin.get("file_path") or ""
+        file_id = plugin.get("file_id")
+        ext = "." + str(plugin.get("file_extension") or plugin.get("ext") or "plugin").lstrip(".").lower()
+        if ext not in (".plugin", ".elyx", ".eaf"):
+            fname = str(plugin.get("file_name") or "")
+            ext = "." + fname.rsplit(".", 1)[-1].lower() if "." in fname else ".plugin"
+        raw_plugin = None
+        if ext in (".plugin", ".elyx", ".eaf"):
+            candidates = [file_path]
+            if file_path.startswith("/app/data"):
+                candidates.append(file_path.replace("/app/data", str(common.DATA), 1))
+            for cand in candidates:
+                if cand and os.path.isfile(cand):
+                    try:
+                        with open(cand, "rb") as fh:
+                            raw_plugin = fh.read(25 * 1024 * 1024)
+                        break
+                    except OSError:
+                        raw_plugin = None
+            if raw_plugin is None and file_id:
+                bot = bot_instance()
+                if bot:
+                    try:
+                        tg_file = await bot.get_file(file_id)
+                        if tg_file and tg_file.file_path and (not tg_file.file_size or tg_file.file_size <= 25 * 1024 * 1024):
+                            buf = await bot.download_file(tg_file.file_path)
+                            raw_plugin = buf.read() if hasattr(buf, "read") else bytes(buf)
+                    except Exception:
+                        raw_plugin = None
+            if raw_plugin:
+                ref = icon_ref(document_metadata(raw_plugin, ext).get("__icon__"))
+    if not ref:
+        _req_cover_miss[req_id] = now
         raise web.HTTPNotFound()
     bot = bot_instance()
     if not bot:
@@ -880,6 +1720,7 @@ async def req_cover(request):
             else sticker
         )
         if not sfile:
+            _req_cover_miss[req_id] = now
             raise web.HTTPNotFound()
         sbuf = await bot.download(sfile)
         raw_img = sbuf.getvalue() if hasattr(sbuf, "getvalue") else sbuf.read()
@@ -887,10 +1728,11 @@ async def req_cover(request):
         src = dest / f"{digest}.webp"
         if src.is_file():
             src.replace(cached)
+        _req_cover_miss.pop(req_id, None)
     except web.HTTPException:
         raise
     except Exception:
-        _req_cover_miss.add(req_id)
+        _req_cover_miss[req_id] = now
         raise web.HTTPNotFound() from None
     if not cached.is_file():
         raise web.HTTPNotFound()
@@ -1127,9 +1969,18 @@ def _stats_payload() -> dict:
     }
 
 
+_stats_fails = {}
+
+
 async def admin_stats(request):
-    provided = _extract_bearer(request)
+    import time as _time
+
     peer = request.headers.get("X-Real-IP") or request.remote or ""
+    now = _time.time()
+    rec = _stats_fails.get(peer)
+    if rec and rec[0] > now and rec[1] >= 10:
+        raise web.HTTPTooManyRequests(text="Too many invalid API key attempts")
+    provided = _extract_bearer(request)
     owner = await asyncio.to_thread(_match_api_key, provided, peer, True)
     authed = owner is not None
     if not authed:
@@ -1139,7 +1990,16 @@ async def admin_stats(request):
         except web.HTTPException:
             pass
     if not authed:
+        if peer:
+            prev_exp, prev_cnt = rec if (rec and rec[0] > now) else (now + 300, 0)
+            _stats_fails[peer] = (prev_exp if prev_cnt else now + 300, prev_cnt + 1)
+            if len(_stats_fails) > 512:
+                for k in list(_stats_fails):
+                    if _stats_fails[k][0] <= now:
+                        del _stats_fails[k]
         raise web.HTTPUnauthorized(text="Invalid or missing admin API key")
+    if peer in _stats_fails:
+        _stats_fails.pop(peer, None)
     data = await asyncio.to_thread(_stats_payload)
     return web.json_response(
         data, headers={"Cache-Control": "private, no-store"}
@@ -1246,6 +2106,7 @@ def setup(app):
     app.router.add_post("/api/admin/api-keys", admin_api_keys_registry)
     app.router.add_get("/api/admin/templates", templates)
     app.router.add_get("/api/admin/req-cover/{req_id}", req_cover)
+    app.router.add_get("/api/admin/user-avatar/{uid}", user_avatar)
     app.router.add_get("/api/admin/media/{req_id}/{idx}", example_media)
     app.router.add_get("/api/admin/blocklist", blocklist)
     app.router.add_post("/api/admin/blocklist", blocklist)
@@ -1259,6 +2120,6 @@ def setup(app):
         "/api/admin/{section:queue|catalog|users|poster|audit|broadcast}", read
     )
     app.router.add_post(
-        "/api/admin/{action:decision|vote|category|ban|schedule|cancel|broadcast}",
+        "/api/admin/{action:decision|vote|category|catalog_edit|catalog_delete|ban|user_delete|schedule|poster_edit|poster_delete_sent|poster_send_now|poster_channel_add|poster_channel_remove|cancel|broadcast}",
         write,
     )

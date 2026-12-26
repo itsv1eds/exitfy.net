@@ -1,0 +1,392 @@
+.md3-native-select {
+  position: absolute !important;
+  opacity: 0 !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  pointer-events: none !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+}
+
+.md3-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-sunken);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 560;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  transition: background-color 0.16s, border-color 0.16s;
+}
+.md3-select-trigger:hover:not(:disabled) {
+  background: var(--hover-tint);
+  border-color: var(--accent-border);
+}
+.md3-select-trigger[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+.md3-select-trigger[aria-expanded="true"] .md3-select-chev {
+  transform: rotate(180deg);
+}
+.md3-select-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+.md3-select-chev {
+  flex: none;
+  color: var(--muted);
+  transition: transform 0.2s var(--ease-out);
+}
+.adm-edit-form .md3-select-trigger,
+.adm-composer .md3-select-trigger,
+.jn-card .md3-select-trigger,
+.pr-field .md3-select-trigger {
+  width: 100%;
+}
+.tools label:has(> .md3-native-select) {
+  padding: 0;
+}
+.tools label:has(> .md3-native-select) > svg:last-of-type {
+  display: none;
+}
+.tools .md3-select-trigger {
+  border: 0;
+  background: transparent;
+  padding: 0 10px 0 4px;
+  min-height: 36px;
+}
+
+.md3-menu-portal,
+.md3-dialog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  animation: md3-fade-in 0.16s var(--ease-out);
+}
+.md3-menu-portal.closing,
+.md3-dialog-scrim.closing {
+  opacity: 0;
+  transition: opacity 0.14s var(--ease-out);
+}
+.md3-menu-scrim {
+  background: transparent;
+}
+.md3-sheet-scrim,
+.md3-dialog-scrim {
+  background: var(--scrim);
+  backdrop-filter: blur(4px);
+  display: flex;
+  justify-content: center;
+}
+.md3-sheet-scrim {
+  align-items: flex-end;
+}
+.md3-dialog-scrim {
+  align-items: center;
+  padding: 16px;
+}
+
+.md3-menu {
+  position: fixed;
+  max-height: min(360px, 60dvh);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--panel-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-float);
+  animation: md3-pop 0.18s var(--ease-spring);
+}
+.md3-sheet {
+  width: 100%;
+  max-width: 640px;
+  max-height: 78dvh;
+  overflow-y: auto;
+  border-radius: 28px 28px 0 0;
+  background: var(--panel-elevated);
+  border-top: 1px solid var(--border);
+  box-shadow: var(--shadow-modal);
+  padding: 8px 10px max(18px, env(safe-area-inset-bottom));
+  animation: md3-slide-up 0.22s var(--ease-out);
+}
+.md3-handle {
+  width: 32px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--muted);
+  opacity: 0.45;
+  margin: 4px auto 12px;
+}
+.md3-sheet-title {
+  padding: 0 12px 10px;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--ink);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+.md3-options {
+  display: grid;
+  gap: 2px;
+}
+.md3-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s, color 0.14s;
+}
+.md3-sheet .md3-option {
+  min-height: 52px;
+  font-size: 15.5px;
+  border-radius: 16px;
+}
+.md3-option:hover:not(:disabled),
+.md3-option:focus-visible {
+  background: var(--hover-tint);
+  outline: none;
+}
+.md3-option[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+.md3-opt-label {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md3-check-ico {
+  flex: none;
+  color: var(--accent);
+}
+
+.md3-dialog {
+  width: min(400px, 100%);
+  padding: 24px;
+  border-radius: 28px;
+  background: var(--panel-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-modal);
+  display: grid;
+  gap: 14px;
+  animation: md3-pop 0.2s var(--ease-spring);
+}
+.md3-dialog-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 650;
+  color: var(--ink);
+  letter-spacing: -0.015em;
+}
+.md3-dialog-text {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.48;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+}
+.md3-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 48px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-sunken);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14.5px;
+}
+.md3-dialog-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.md3-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+.md3-btn-text {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.md3-btn-text:hover {
+  background: var(--accent-soft);
+}
+.md3-btn-filled {
+  min-height: 40px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--button);
+  color: var(--button-ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.md3-btn-filled.md3-danger {
+  background: var(--danger);
+  color: #1c0b0b;
+}
+
+.adm-pref-row input[type="checkbox"],
+.pr-switch input[type="checkbox"],
+.md3-switch {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  width: 52px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  border-radius: 999px;
+  border: 2px solid var(--border-strong);
+  background: var(--panel-sunken);
+  cursor: pointer;
+  transition: background-color 0.2s var(--ease-out), border-color 0.2s var(--ease-out);
+}
+.adm-pref-row input[type="checkbox"]::after,
+.pr-switch input[type="checkbox"]::after,
+.md3-switch::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--muted);
+  transform: translateY(-50%);
+  transition: transform 0.22s var(--ease-spring), width 0.16s, height 0.16s, background-color 0.16s;
+}
+.adm-pref-row input[type="checkbox"]:checked,
+.pr-switch input[type="checkbox"]:checked,
+.md3-switch:checked {
+  background: var(--button);
+  border-color: var(--button);
+}
+.adm-pref-row input[type="checkbox"]:checked::after,
+.pr-switch input[type="checkbox"]:checked::after,
+.md3-switch:checked::after {
+  width: 24px;
+  height: 24px;
+  transform: translate(16px, -50%);
+  background: var(--button-ink);
+}
+.adm-pref-row input[type="checkbox"]:checked::before,
+.pr-switch input[type="checkbox"]:checked::before,
+.md3-switch:checked::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: 31px;
+  top: 50%;
+  width: 5px;
+  height: 9px;
+  border: solid var(--button);
+  border-width: 0 2.2px 2.2px 0;
+  transform: translateY(-58%) rotate(42deg);
+}
+
+.adm-shell .adm-cat-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13.5px;
+  font-weight: 560;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.16s, border-color 0.16s, border-radius 0.18s, color 0.16s;
+}
+.adm-shell .adm-cat-chip input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+.adm-shell .adm-cat-chip:has(input:checked) {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+  border-radius: 999px;
+}
+.adm-shell .adm-cat-chip:has(input:checked)::before {
+  content: "";
+  width: 5px;
+  height: 9px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(42deg);
+  margin-bottom: 2px;
+  margin-right: 1px;
+}
+
+@keyframes md3-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes md3-pop {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes md3-slide-up {
+  from { transform: translateY(36px); opacity: 0.7; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .md3-menu-portal,
+  .md3-dialog-scrim,
+  .md3-menu,
+  .md3-sheet,
+  .md3-dialog {
+    animation: none;
+  }
+}

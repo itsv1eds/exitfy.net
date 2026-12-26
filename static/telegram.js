@@ -125,12 +125,6 @@ export function attachTelegram(params, dialog, search) {
   const tgTheme = decode(params.get("tgWebAppThemeParams"));
   if (tgTheme) {
     theme(tgTheme);
-  } else if (
-    window.matchMedia &&
-    window.matchMedia("(prefers-color-scheme: light)").matches &&
-    !root.dataset.theme
-  ) {
-    root.dataset.theme = "dark";
   }
 
   let active;

@@ -119,6 +119,20 @@ def summary(days: int = 7) -> dict:
                 """,
                 (since,),
             ).fetchall()
+            day_rows = conn.execute(
+                """
+                SELECT
+                    strftime('%Y-%m-%d', ts, 'unixepoch') AS day,
+                    SUM(CASE WHEN event = 'plugin_open' THEN 1 ELSE 0 END) AS opens,
+                    SUM(CASE WHEN event = 'plugin_tg_click' THEN 1 ELSE 0 END) AS tg_clicks,
+                    COUNT(*) AS total
+                FROM events
+                WHERE ts >= ?
+                GROUP BY day
+                ORDER BY day ASC
+                """,
+                (since,),
+            ).fetchall()
     except sqlite3.Error:
         return {
             "days": days,
@@ -127,6 +141,7 @@ def summary(days: int = 7) -> dict:
             "by_event": {},
             "by_source": {},
             "top_plugins": [],
+            "daily": [],
         }
 
     top_plugins = []
@@ -141,6 +156,19 @@ def summary(days: int = 7) -> dict:
                 "shares": row["shares"],
             }
         )
+    by_day = {r["day"]: dict(r) for r in day_rows}
+    daily = []
+    for offset in range(days - 1, -1, -1):
+        dstr = time.strftime("%Y-%m-%d", time.gmtime(now - offset * 86400))
+        entry = by_day.get(dstr)
+        daily.append(
+            {
+                "day": dstr,
+                "opens": int(entry["opens"]) if entry else 0,
+                "tg_clicks": int(entry["tg_clicks"]) if entry else 0,
+                "total": int(entry["total"]) if entry else 0,
+            }
+        )
     return {
         "days": days,
         "total": total,
@@ -148,6 +176,7 @@ def summary(days: int = 7) -> dict:
         "by_event": by_event,
         "by_source": by_source,
         "top_plugins": top_plugins,
+        "daily": daily,
     }
 
 

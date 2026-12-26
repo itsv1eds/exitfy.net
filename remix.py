@@ -65,6 +65,8 @@ extra = dict(
     BarChart="bar-chart-box-line",
     Sparkling="sparkling-2-line",
     Github="github-fill",
+    Sun="sun-line",
+    Moon="moon-line",
 )
 icons = {}
 for key, name in client.items():

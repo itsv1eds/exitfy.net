@@ -1,6 +1,7 @@
 import { api, esc, toast } from "./utils.js";
 import { author } from "./author.js";
 import { groups } from "./groups.js";
+import { enhanceSelects } from "./md3.js";
 import {
   Alert,
   Bell,
@@ -394,6 +395,7 @@ export async function profilePage(root, user, initialProfile, onProfileChange) {
       const langSel = body.querySelector("#pr-lang");
       const mailChk = body.querySelector("#pr-mail");
       langSel.value = prof.language || "ru";
+      enhanceSelects(body);
       const saveSettings = async () => {
         try {
           prof = await api("/api/settings", {
