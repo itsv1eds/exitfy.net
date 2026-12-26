@@ -297,37 +297,56 @@ function pluginThumb(item, size = "md", mutedBan = false) {
 }
 
 function queuePreviewCard(x, i) {
+  const isUnban = x.type === "unban_appeal";
   const yes = (x.votes || []).filter((v) => v.vote === "yes").length;
   const no = (x.votes || []).filter((v) => v.vote === "no").length;
   const totalVotes = yes + no;
   const yesPct = totalVotes ? Math.round((yes / totalVotes) * 100) : 0;
   const [tone, stIcon] = statusMeta[x.status] || ["muted", Files];
-  const summary = plainTgText(x.description_ru || x.description || x.changelog || "").slice(
-    0,
-    150,
-  );
+  const summary = plainTgText(
+    x.appeal_text || x.description_ru || x.description || x.changelog || "",
+  ).slice(0, 150);
+  const titleText =
+    x.name ||
+    (isUnban
+      ? x.username
+        ? `Апелляция · @${String(x.username).replace(/^@/, "")}`
+        : x.user_id
+          ? `Апелляция · ID ${x.user_id}`
+          : "Апелляция на разбан"
+      : x.id);
+  const avatarHtml = isUnban
+    ? userAvatar(
+        { id: x.user_id, username: x.username, banned: x.status === "pending" },
+        "md",
+      )
+    : pluginThumb(x, "md");
   return `
     <article class="adm-req-card" data-open-req="${i}" data-req-id="${e(x.id)}" tabindex="0" role="button">
       <div class="adm-req-head">
-        ${pluginThumb(x, "md")}
+        ${avatarHtml}
         <div class="adm-req-title">
           <div class="adm-req-top">
             <div class="adm-pills">
-              ${pill(labels[x.type] || x.type, "accent", typeGlyph[x.type] || Files)}
+              ${pill(labels[x.type] || x.type, isUnban ? "warn" : "accent", typeGlyph[x.type] || Files)}
               ${pill(labels[x.status] || x.status, tone, stIcon)}
             </div>
           </div>
-          <h3>${e(x.name || x.id)}${x.version ? ' <span class="adm-ver">v' + e(x.version) + "</span>" : ""}</h3>
+          <h3>${e(titleText)}${x.version ? ' <span class="adm-ver">v' + e(x.version) + "</span>" : ""}</h3>
           ${note(tgUser(x.username, x.user_id), date(x.submitted_at))}
         </div>
       </div>
       ${summary ? '<p class="adm-snippet">' + e(summary) + "</p>" : ""}
       <div class="adm-req-foot">
         <div class="adm-votes-bar">
-          <span class="adm-vote-yes">${ic(ThumbUp, 13)}${yes}</span>
-          <span class="adm-vote-no">${ic(ThumbDown, 13)}${no}</span>
-          ${totalVotes ? `<span class="adm-vtrack"><i data-w="${yesPct}"></i></span>` : ""}
-          ${(x.examples || []).length ? `<span class="adm-media-badge" title="Приложены примеры">${ic(ImageIcon, 13)}${x.examples.length}</span>` : ""}
+          ${
+            isUnban
+              ? `<span class="adm-media-badge">${ic(Alert, 13)}Обращение пользователя</span>`
+              : `<span class="adm-vote-yes">${ic(ThumbUp, 13)}${yes}</span>
+                 <span class="adm-vote-no">${ic(ThumbDown, 13)}${no}</span>
+                 ${totalVotes ? `<span class="adm-vtrack"><i data-w="${yesPct}"></i></span>` : ""}
+                 ${(x.examples || []).length ? `<span class="adm-media-badge" title="Приложены примеры">${ic(ImageIcon, 13)}${x.examples.length}</span>` : ""}`
+          }
         </div>
         <span class="adm-open-hint">Открыть ${ic(ChevronRight, 15)}</span>
       </div>
@@ -1277,6 +1296,7 @@ export async function admin(root, limited = false) {
         "</ul>"
       : "<small>Пока нет голосов</small>";
 
+    const isUnban = item.type === "unban_appeal";
     const canDecide =
       write &&
       !data.limited &&
@@ -1284,19 +1304,40 @@ export async function admin(root, limited = false) {
       ["pending", "error", "rework", "approved", "scheduled"].includes(
         item.status,
       );
+    const canAppealDecide =
+      write && !data.limited && isUnban && item.appeal_decision;
+    const modalTitle =
+      item.name ||
+      (isUnban
+        ? item.username
+          ? `Апелляция · @${String(item.username).replace(/^@/, "")}`
+          : item.user_id
+            ? `Апелляция · ID ${item.user_id}`
+            : "Апелляция на разбан"
+        : item.id);
+    const headerAvatar = isUnban
+      ? userAvatar(
+          {
+            id: item.user_id,
+            username: item.username,
+            banned: item.status === "pending",
+          },
+          "lg",
+        )
+      : pluginThumb(item, "lg");
 
     modalHost.innerHTML = `
       <div class="adm-backdrop" id="adm-backdrop">
-        <div class="adm-drawer" role="dialog" aria-modal="true" aria-label="${e(item.name || item.id)}">
+        <div class="adm-drawer" role="dialog" aria-modal="true" aria-label="${e(modalTitle)}">
           <div class="adm-modal-head">
             <div class="adm-drawer-id">
-              ${pluginThumb(item, "lg")}
+              ${headerAvatar}
               <div>
                 <div class="adm-pills">
-                  ${pill(labels[item.type] || item.type, "accent", typeGlyph[item.type] || Files)}
+                  ${pill(labels[item.type] || item.type, isUnban ? "warn" : "accent", typeGlyph[item.type] || Files)}
                   ${pill(labels[item.status] || item.status, tone, stIcon)}
                 </div>
-                <h2>${e(item.name || item.id)}${item.version ? ' <span class="adm-ver">v' + e(item.version) + "</span>" : ""}</h2>
+                <h2>${e(modalTitle)}${item.version ? ' <span class="adm-ver">v' + e(item.version) + "</span>" : ""}</h2>
                 <div class="adm-meta-row">
                   ${note(tgUser(item.username, item.user_id), date(item.submitted_at))}
                   <button type="button" class="adm-icon-btn" data-copy="${e(item.id)}" aria-label="Скопировать ID заявки" title="Скопировать ID: ${e(item.id)}">${ic(FileCopy, 14)}</button>
@@ -1330,20 +1371,33 @@ export async function admin(root, limited = false) {
                       .join("")}</div></div>`
                   : ""
               }
+              ${item.appeal_text ? '<div class="adm-block accent"><h4>Текст апелляции</h4><p>' + formatTgHtml(item.appeal_text) + "</p></div>" : ""}
               ${item.description_ru || item.description ? '<div class="adm-block"><h4>Описание</h4><p>' + formatTgHtml(item.description_ru || item.description) + "</p></div>" : ""}
               ${item.usage_ru ? '<div class="adm-block"><h4>Использование</h4><p>' + formatTgHtml(item.usage_ru) + "</p></div>" : ""}
               ${item.changelog ? '<div class="adm-block"><h4>Список изменений</h4><p>' + formatTgHtml(item.changelog) + "</p></div>" : ""}
               ${item.admin_comment ? '<div class="adm-block warn"><h4>Комментарий модерации</h4><p>' + formatTgHtml(item.admin_comment) + "</p></div>" : ""}
               ${item.appeal_comment ? '<div class="adm-block accent"><h4>Апелляция</h4><p>' + formatTgHtml(item.appeal_comment) + "</p></div>" : ""}
               ${item.sha256 ? `<div class="adm-block"><div class="adm-block-head"><h4>SHA-256</h4><button type="button" class="adm-icon-btn" data-copy="${e(item.sha256)}" aria-label="Скопировать SHA-256">${ic(FileCopy, 14)}</button></div><code class="adm-hash">${e(item.sha256)}</code></div>` : ""}
-              <div class="adm-block"><h4>Голоса (${(item.votes || []).length})</h4>${votesHtml}</div>
+              ${!isUnban || (item.votes || []).length ? `<div class="adm-block"><h4>Голоса (${(item.votes || []).length})</h4>${votesHtml}</div>` : ""}
             </div>
             <div class="adm-col-side">
             ${
-              (write && item.votable) || canDecide
+              (write && item.votable) || canDecide || canAppealDecide
                 ? `
             <div class="adm-block adm-actions-box">
               <h4>Действия модерации</h4>
+              ${
+                canAppealDecide
+                  ? `<div class="adm-action-group">
+                      <small>Решение по апелляции</small>
+                      <div class="adm-btn-row adm-decision-row">
+                        <button type="button" class="adm-btn-ok" data-appeal="approve">${ic(Check, 15)}Одобрить и разбанить</button>
+                        <button type="button" class="adm-btn-warn" data-appeal="deny">${ic(CloseCircle, 15)}Отклонить</button>
+                        <button type="button" class="adm-btn-bad" data-appeal="banfinal">${ic(Prohibited, 15)}Бан навсегда</button>
+                      </div>
+                    </div>`
+                  : ""
+              }
               ${
                 write && item.votable
                   ? `<div class="adm-action-group">
@@ -1575,6 +1629,28 @@ export async function admin(root, limited = false) {
           b.disabled = true;
           try {
             const res = await api("/api/admin/decision", {
+              id: item.id,
+              rev: item.rev,
+              decision: val,
+              confirm: val,
+            });
+            toast(res.message);
+            closeModal();
+            await reload();
+          } catch (err) {
+            toast(err.message);
+            b.disabled = false;
+          }
+        });
+      };
+    });
+    modalHost.querySelectorAll("[data-appeal]").forEach((b) => {
+      b.onclick = () => {
+        armButton(b, async () => {
+          const val = b.dataset.appeal;
+          b.disabled = true;
+          try {
+            const res = await api("/api/admin/appeal_decision", {
               id: item.id,
               rev: item.rev,
               decision: val,

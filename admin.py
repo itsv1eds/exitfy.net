@@ -275,6 +275,7 @@ def project(section, key, item, actor):
             }
         )
     payload = item.get("payload") or {}
+    is_unban = item.get("type") == "unban_appeal"
     plugin = payload.get("plugin") or payload.get("icon") or {}
     votes = payload.get("moderation_votes") or {}
     media_raw = payload.get("comment_media") or []
@@ -289,13 +290,24 @@ def project(section, key, item, actor):
         or plugin.get("slug")
         or str(key)
     )
-    cover = catalog_api.cover_for(slug)
+    cover = "" if is_unban else catalog_api.cover_for(slug)
     if (
-        not cover
+        not is_unban
+        and not cover
         and payload.get("plugin")
         and (plugin.get("icon") or plugin.get("file_path") or plugin.get("file_id"))
     ):
         cover = "/api/admin/req-cover/" + str(key)
+    uname = str(payload.get("username") or "").lstrip("@")
+    uid_str = str(payload.get("user_id") or "")
+    display_name = plugin.get("name")
+    if is_unban and not display_name:
+        if uname:
+            display_name = f"Апелляция · @{uname}"
+        elif uid_str:
+            display_name = f"Апелляция · ID {uid_str}"
+        else:
+            display_name = "Апелляция на разбан"
     return (
         base
         | pick(item, "type", "status", "submitted_at")
@@ -305,12 +317,14 @@ def project(section, key, item, actor):
             "username",
             "admin_comment",
             "appeal_comment",
+            "appeal_text",
             "description_ru",
             "usage_ru",
             "changelog",
         )
         | pick(plugin, "name", "version", "description", "sha256")
         | {
+            "name": display_name or plugin.get("name"),
             "cover": cover,
             "examples": examples,
             "votes": [
@@ -323,14 +337,18 @@ def project(section, key, item, actor):
             and payload.get("submission_type") != "icon"
             and item.get("type") in ("new", "update")
             and not item.get("history_only")
-            and str(actor) != str(payload.get("user_id"))
+            and str(actor) != uid_str
             and not payload.get("update_notification_pending"),
+            "appeal_decision": is_unban
+            and item.get("status") == "pending"
+            and str(actor) != uid_str,
             "appeal": bool(payload.get("is_appeal")),
-            "votable": item.get("status") in ("pending", "error", "scheduled")
+            "votable": not is_unban
+            and item.get("status") in ("pending", "error", "scheduled")
             and item.get("type") != "delete"
             and not payload.get("update_notification_pending")
             and not item.get("history_only")
-            and str(actor) != str(payload.get("user_id")),
+            and str(actor) != uid_str,
         }
     )
 
@@ -491,7 +509,7 @@ def listing(section, actor, query, limited=False):
         raise web.HTTPBadRequest()
     if search:
         paths = {
-            "queue": ("payload.plugin.name", "payload.username", "payload.user_id"),
+            "queue": ("payload.plugin.name", "payload.username", "payload.user_id", "payload.appeal_text"),
             "catalog": ("name", "ru.name", "en.name", "authors.ru", "authors.en"),
             "users": ("username", "primary_username", "full_name", "first_name", "ban_reason"),
             "audit": ("event", "actor_id", "actor", "request_id"),
@@ -726,6 +744,26 @@ async def ban(actor, data):
                 pass
     else:
         users.unban_user(target)
+        try:
+            from core.request_store import list_requests, update_request_status
+            from core.storage import flush_documents
+
+            closed_any = False
+            for req in list_requests():
+                if req.get("type") == "unban_appeal" and req.get("status") == "pending":
+                    rp = req.get("payload") if isinstance(req.get("payload"), dict) else {}
+                    if str(rp.get("user_id") or "") == str(target):
+                        update_request_status(
+                            str(req.get("id")),
+                            "published",
+                            comment="Пользователь разблокирован",
+                            actor_id=actor,
+                        )
+                        closed_any = True
+            if closed_any:
+                await flush_documents("requests")
+        except Exception:
+            pass
     await users.flush_user_store()
     add_audit_event(
         "web.ban" if data["banned"] else "web.unban",
@@ -733,6 +771,98 @@ async def ban(actor, data):
         details={"user_id": target},
     )
     return "Доступ изменён"
+
+
+async def appeal_decision(actor, data):
+    req_id = field(data, "id", 80)
+    choice = field(data, "decision", 20)
+    if choice not in ("approve", "deny", "banfinal") or data.get("confirm") != choice:
+        raise web.HTTPBadRequest()
+    from bot.services.audit import add_audit_event
+    from core import user_store as users
+    from core.request_store import get_request_by_id, update_request_status
+    from core.storage import flush_documents
+
+    entry = get_request_by_id(req_id)
+    if not entry or entry.get("type") != "unban_appeal":
+        raise web.HTTPNotFound(text="Апелляция не найдена")
+    check(entry, data)
+    if entry.get("status") != "pending":
+        raise web.HTTPConflict(text="Апелляция уже рассмотрена")
+    payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+    target_uid = int(payload.get("user_id") or 0)
+    if target_uid == actor:
+        raise web.HTTPForbidden()
+
+    if choice == "approve":
+        if target_uid:
+            users.unban_user(target_uid)
+        update_request_status(
+            req_id, "published", comment="Апелляция одобрена", actor_id=actor
+        )
+        add_audit_event(
+            "moderation.appeal_approved",
+            actor_id=actor,
+            request_id=req_id,
+            details={"user_id": target_uid},
+        )
+        notify_key = "appeal_approved"
+        msg = "Апелляция одобрена, пользователь разблокирован"
+    elif choice == "banfinal":
+        if target_uid:
+            users.update_user(target_uid, banned=True, ban_permanent=True)
+        update_request_status(
+            req_id,
+            "rejected",
+            comment="Апелляция отклонена, бан окончательный",
+            actor_id=actor,
+        )
+        add_audit_event(
+            "moderation.appeal_banned_final",
+            actor_id=actor,
+            request_id=req_id,
+            details={"user_id": target_uid},
+        )
+        notify_key = "appeal_banned_final"
+        msg = "Апелляция отклонена, бан установлен навсегда"
+    else:
+        update_request_status(
+            req_id, "rejected", comment="Апелляция отклонена", actor_id=actor
+        )
+        add_audit_event(
+            "moderation.appeal_denied",
+            actor_id=actor,
+            request_id=req_id,
+            details={"user_id": target_uid},
+        )
+        notify_key = "appeal_denied"
+        msg = "Апелляция отклонена"
+
+    await users.flush_user_store()
+    await flush_documents("requests")
+
+    bot = bot_instance()
+    if bot:
+        try:
+            from bot.routers.admin_flow import delete_forum_request_message
+
+            await delete_forum_request_message(bot, entry)
+        except Exception:
+            pass
+        if target_uid:
+            try:
+                from bot.locales import t
+                from core.user_store import get_lang
+
+                await bot.send_message(
+                    target_uid,
+                    t(notify_key, get_lang(target_uid)),
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+            except Exception:
+                pass
+    return msg
 
 
 async def delete_user_data(actor, data):
@@ -1192,6 +1322,7 @@ async def broadcast(actor, data, tasks):
 
 ACTIONS = {
     "decision": decide,
+    "appeal_decision": appeal_decision,
     "vote": vote,
     "ban": ban,
     "user_delete": delete_user_data,
@@ -2120,6 +2251,6 @@ def setup(app):
         "/api/admin/{section:queue|catalog|users|poster|audit|broadcast}", read
     )
     app.router.add_post(
-        "/api/admin/{action:decision|vote|category|catalog_edit|catalog_delete|ban|user_delete|schedule|poster_edit|poster_delete_sent|poster_send_now|poster_channel_add|poster_channel_remove|cancel|broadcast}",
+        "/api/admin/{action:decision|appeal_decision|vote|category|catalog_edit|catalog_delete|ban|user_delete|schedule|poster_edit|poster_delete_sent|poster_send_now|poster_channel_add|poster_channel_remove|cancel|broadcast}",
         write,
     )
